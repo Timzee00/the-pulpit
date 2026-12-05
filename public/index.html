@@ -927,10 +927,19 @@ async function researchPulpitpedia() {
         html += '<h3>Evidence distinctions</h3><ul>' + data.answer.distinctions.map(x => `<li>${esc(x)}</li>`).join('') + '</ul>';
       }
       if (data.answer.caution) html += `<div class="pedia-note">${esc(data.answer.caution)}</div>`;
+      if (Array.isArray(data.answer.sourceCitations) && data.answer.sourceCitations.length) {
+        const cited = data.answer.sourceCitations.map(id => data.sources?.[id - 1]).filter(Boolean);
+        html += '<div class="pedia-source-meta">Sources cited: ' + cited.map(src => esc(src.title || 'Reference source')).join(' · ') + '</div>';
+      }
       html += '</div>';
     }
     if (Array.isArray(data.sources) && data.sources.length) {
-      html += data.sources.map(src => `<div class="pedia-research-card"><strong>${esc(src.title || 'Reference source')}</strong><p>${esc(src.description || '')}</p><span class="pedia-evidence">${esc(src.type || 'Reference')}</span><div class="pedia-source-meta">${esc(src.publisher || '')}${src.url ? ` · <a class="pedia-source" href="${esc(src.url)}" target="_blank" rel="noopener noreferrer">Open source</a>` : ''}</div></div>`).join('');
+      html += data.sources.map(src => {
+        const authors = src.authors ? esc(src.authors) : '';
+        const year = Number.isInteger(src.year) ? String(src.year) : '';
+        const metadata = [authors, year, src.publisher || ''].filter(Boolean).map(esc).join(' · ');
+        return `<div class="pedia-research-card"><strong>${esc(src.title || 'Reference source')}</strong><p>${esc(src.description || '')}</p><span class="pedia-evidence">${esc(src.type || 'Reference')}</span><div class="pedia-source-meta">${metadata}${src.url ? ` · <a class="pedia-source" href="${esc(src.url)}" target="_blank" rel="noopener noreferrer">Open source</a>` : ''}</div></div>`;
+      }).join('');
     }
     if (!html) html = '<div class="pedia-empty">No reliable reference material was returned for this topic.</div>';
     box.innerHTML = html;
