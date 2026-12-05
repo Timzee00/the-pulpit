@@ -24,9 +24,9 @@ function cleanText(value, max = 700) {
   return String(value || "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-async function fetchJson(url) {
+async function fetchJson(url, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res;
   try {
     res = await fetch(url, { headers: { "User-Agent": "ThePulpit/1.0 research; contact via project site", Accept: "application/json" }, signal: controller.signal });
@@ -43,9 +43,9 @@ async function fetchJson(url) {
   return data;
 }
 
-async function wikipediaSearch(q) {
+async function wikipediaSearch(q, timeoutMs = REQUEST_TIMEOUT_MS) {
   const url = `${WIKI_API}?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=6&format=json&origin=*`;
-  const data = await fetchJson(url);
+  const data = await fetchJson(url, timeoutMs);
   const hits = Array.isArray(data?.query?.search) ? data.query.search : [];
   return hits.map(h => ({
     title: cleanText(h.title, 180),
@@ -56,9 +56,9 @@ async function wikipediaSearch(q) {
   }));
 }
 
-async function locSearch(q) {
+async function locSearch(q, timeoutMs = REQUEST_TIMEOUT_MS) {
   const url = `${LOC_API}?q=${encodeURIComponent(q)}&fo=json&c=6`;
-  const data = await fetchJson(url);
+  const data = await fetchJson(url, timeoutMs);
   const docs = Array.isArray(data?.results) ? data.results : [];
   return docs.map(d => ({
     title: cleanText(d.title || d.id || "Library of Congress record", 180),
@@ -69,14 +69,14 @@ async function locSearch(q) {
   }));
 }
 
-async function archiveSearch(q) {
+async function archiveSearch(q, timeoutMs = REQUEST_TIMEOUT_MS) {
   const params = new URLSearchParams({
     q: `title:(${q}) OR description:(${q})`,
     fl: "identifier,title,description,creator,date",
     rows: "6",
     output: "json",
   });
-  const data = await fetchJson(`${IA_API}?${params}`);
+  const data = await fetchJson(`${IA_API}?${params}`, timeoutMs);
   const docs = Array.isArray(data?.response?.docs) ? data.response.docs : [];
   return docs.map(d => ({
     title: cleanText(d.title || d.identifier || "Internet Archive record", 180),
@@ -85,6 +85,26 @@ async function archiveSearch(q) {
     publisher: "Internet Archive",
     url: d.identifier ? `https://archive.org/details/${encodeURIComponent(d.identifier)}` : "https://archive.org/",
   }));
+}
+
+// Shared source discovery. Versiah calls this directly when a question
+// genuinely needs historical/cultural context; it does not run a second
+// LLM synthesis, so Scripture and external evidence remain separate.
+async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const q = cleanText(query, 160);
+  if (!q) return [];
+  const settled = await Promise.allSettled([
+    wikipediaSearch(q, timeoutMs),
+    locSearch(q, timeoutMs),
+    archiveSearch(q, timeoutMs),
+  ]);
+  const wiki = settled[0].status === "fulfilled" ? settled[0].value : [];
+  const loc = settled[1].status === "fulfilled" ? settled[1].value : [];
+  const archive = settled[2].status === "fulfilled" ? settled[2].value : [];
+  const seen = new Set();
+  return [...wiki, ...loc, ...archive]
+    .filter(source => /^https?:\/\//i.test(source.url || "") && !seen.has(source.url) && seen.add(source.url))
+    .slice(0, Math.max(1, Math.min(Number(limit) || 10, 10)));
 }
 
 async function synthesize(query, sources) {
@@ -131,12 +151,7 @@ const run = async (event) => {
   try {
     const cached = researchCache.get(q.toLowerCase());
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) return respond(200, cached.value);
-    const settled = await Promise.allSettled([wikipediaSearch(q), locSearch(q), archiveSearch(q)]);
-    const wiki = settled[0].status === "fulfilled" ? settled[0].value : [];
-    const loc = settled[1].status === "fulfilled" ? settled[1].value : [];
-    const archive = settled[2].status === "fulfilled" ? settled[2].value : [];
-    const seen = new Set();
-    const sources = [...wiki, ...loc, ...archive].filter(s => /^https?:\/\//i.test(s.url || "") && !seen.has(s.url) && seen.add(s.url)).slice(0, 10);
+    const sources = await discoverSources(q, 10);
     const answer = await synthesize(q, sources).catch(err => {
       console.error("[pedia-research] synthesis:", err.message);
       return null;
@@ -156,5 +171,5 @@ const run = async (event) => {
   }
 };
 
-export {run};
-export default {run};
+export {run, discoverSources};
+export default {run, discoverSources};
