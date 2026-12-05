@@ -435,7 +435,7 @@ function renderMessages() {
     if (researchSources.length) {
       researchHtml = '<div class="scriptures"><div class="message-label">Pulpitpedia research context</div>' +
         researchSources.map(function(source) {
-          const url = /^https?:\\/\\//i.test(source.url || "") ? source.url : "";
+          const url = /^https?:\/\//i.test(source.url || "") ? source.url : "";
           return '<article class="scripture"><div class="scripture-ref">' + escapeHtml(source.title || "Research source") + '</div>' +
             '<div class="scripture-text">' + escapeHtml(source.description || "") + '</div>' +
             '<div class="scripture-credit">' +
