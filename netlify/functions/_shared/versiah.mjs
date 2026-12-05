@@ -221,6 +221,8 @@ function buildAnswerPrompt(message, history, passages, mode, language, researchS
   const researchEvidence = researchSources.map(function(source, index) {
     return "[" + (index + 1) + "] " + source.title +
       "\nPublisher: " + source.publisher +
+      "\nAuthors: " + (source.authors || "Not listed") +
+      "\nPublication year: " + (source.year || "Not listed") +
       "\nSource type: " + source.type +
       "\nURL: " + source.url +
       "\nRetrieved description: " + source.description;
