@@ -183,7 +183,7 @@ async function crossrefSearch(q, timeoutMs = REQUEST_TIMEOUT_MS) {
   }).filter(work => /^https?:\/\//i.test(work.url || ""));
 }
 
-async async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS) {
+async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS) {
   const q = cleanText(query, 160);
   if (!q) return [];
   const settled = await Promise.allSettled([
