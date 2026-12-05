@@ -713,6 +713,10 @@ const SPEECH_LANG_CODES = { en: 'en-US', yo: 'yo-NG', ha: 'ha-NG', ig: 'ig-NG' }
 let speechChunks      = [];   // array of text chunks queued for reading
 let speechChunkIndex  = 0;
 let speechState       = 'idle'; // 'idle' | 'loading' | 'speaking' | 'paused'
+let speechBackend     = 'elevenlabs'; // Always try ElevenLabs first; switch to device speech on failure.
+let speechFallbackVoice = null;
+let speechFallbackLang = 'en-US';
+let speechAudioUrl    = null;
 let voicesReady       = false;
 
 // ============================================================
@@ -1197,11 +1201,7 @@ function buildReadableSermon(s) {
 }
 
 function toggleReadAloud() {
-  if (speechState === 'loading') return; // already generating — ignore extra clicks
-  if (!('speechSynthesis' in window) && currentLang === 'en') {
-    showTranslateStatus('Read Aloud is not supported in this browser.');
-    return;
-  }
+  if (speechState === 'loading') return;
   if (speechState === 'speaking') { pauseReading(); return; }
   if (speechState === 'paused')   { resumeReading(); return; }
   startReading();
@@ -1209,49 +1209,105 @@ function toggleReadAloud() {
 
 function startReading() {
   if (!currentSermon) return;
-  window.speechSynthesis.cancel();
-  if (ttsAudioEl) ttsAudioEl.pause();
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  if (ttsAudioEl) {
+    ttsAudioEl.pause();
+    ttsAudioEl.removeAttribute('src');
+  }
+  if (speechAudioUrl) {
+    URL.revokeObjectURL(speechAudioUrl);
+    speechAudioUrl = null;
+  }
 
   let sermonForLang = currentSermon;
-  try { if (currentLang !== 'en') sermonForLang = JSON.parse(localStorage.getItem(`${CACHE_KEY_BASE}${activeSermonId}_${currentLang}`) || 'null') || currentSermon; } catch {}
+  try {
+    if (currentLang !== 'en') {
+      sermonForLang = JSON.parse(localStorage.getItem(`${CACHE_KEY_BASE}${activeSermonId}_${currentLang}`) || 'null') || currentSermon;
+    }
+  } catch {}
 
-  speechChunks     = buildReadableSermon(sermonForLang);
+  speechChunks = buildReadableSermon(sermonForLang);
   speechChunkIndex = 0;
+  speechBackend = 'elevenlabs';
+  const langCode = SPEECH_LANG_CODES[currentLang] || 'en-US';
+  const picked = (window.speechSynthesis && typeof SpeechSynthesisUtterance === 'function')
+    ? pickVoice(langCode)
+    : { voice: null, exact: false };
+  speechFallbackVoice = picked.voice;
+  speechFallbackLang = picked.exact ? langCode : (picked.voice && picked.voice.lang) || 'en-US';
 
-  if (currentLang === 'en') {
-    // Free, unlimited, and English voices are near-universal — no need
-    // for a paid API here.
-    const langCode = SPEECH_LANG_CODES.en;
-    const { voice } = pickVoice(langCode);
-    speakNextChunk(voice, langCode);
-    speechState = 'speaking';
+  if (!speechChunks.length) {
+    speechState = 'idle';
     updateReadAloudButton();
-  } else {
-    // Yoruba/Hausa/Igbo — most devices have no native voice at all for
-    // these, so route through ElevenLabs instead (rate-limited free tier).
-    speechState = 'loading';
-    updateReadAloudButton();
-    playNextElevenLabsChunk();
+    return;
   }
+
+  // ElevenLabs is the primary voice provider for every language, including English.
+  speechState = 'loading';
+  updateReadAloudButton();
+  playNextElevenLabsChunk();
 }
 
 function getAudioEl() {
   if (!ttsAudioEl) {
     ttsAudioEl = new Audio();
     ttsAudioEl.addEventListener('ended', () => {
+      if (speechState !== 'speaking' || speechBackend !== 'elevenlabs') return;
+      if (speechAudioUrl) {
+        URL.revokeObjectURL(speechAudioUrl);
+        speechAudioUrl = null;
+      }
       speechChunkIndex++;
-      if (speechState === 'speaking') playNextElevenLabsChunk();
+      playNextSpeechChunk();
     });
   }
   return ttsAudioEl;
 }
 
+function playNextSpeechChunk() {
+  if (speechBackend === 'native') {
+    if (typeof SpeechSynthesisUtterance !== 'function' || !window.speechSynthesis) {
+      speechState = 'idle';
+      showTranslateStatus('ElevenLabs is unavailable and this browser has no built-in speech voice.');
+      updateReadAloudButton();
+      return;
+    }
+    speakNextChunk(speechFallbackVoice, speechFallbackLang);
+  } else {
+    playNextElevenLabsChunk();
+  }
+}
+
+function switchToPhoneVoice(error) {
+  speechBackend = 'native';
+  if (speechAudioUrl) {
+    URL.revokeObjectURL(speechAudioUrl);
+    speechAudioUrl = null;
+  }
+  if (ttsAudioEl) {
+    ttsAudioEl.pause();
+    ttsAudioEl.removeAttribute('src');
+  }
+  if (!window.speechSynthesis || typeof SpeechSynthesisUtterance !== 'function') {
+    speechState = 'idle';
+    showTranslateStatus('ElevenLabs could not generate audio, and this browser has no built-in speech voice.');
+    updateReadAloudButton();
+    return;
+  }
+  speechState = 'speaking';
+  showTranslateStatus('ElevenLabs is unavailable. Continuing with your phone’s voice.');
+  updateReadAloudButton();
+  playNextSpeechChunk();
+}
+
 async function playNextElevenLabsChunk() {
+  if (speechBackend !== 'elevenlabs' || speechState === 'paused') return;
   if (speechChunkIndex >= speechChunks.length) {
     speechState = 'idle';
     updateReadAloudButton();
     return;
   }
+
   speechState = 'loading';
   updateReadAloudButton();
   try {
@@ -1264,59 +1320,78 @@ async function playNextElevenLabsChunk() {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Voice generation failed.');
     }
-    const blob  = await res.blob();
-    const url   = URL.createObjectURL(blob);
+    const blob = await res.blob();
+    if (speechBackend !== 'elevenlabs') return;
+    speechAudioUrl = URL.createObjectURL(blob);
     const audio = getAudioEl();
-    audio.src   = url;
+    audio.src = speechAudioUrl;
     speechState = 'speaking';
     updateReadAloudButton();
     await audio.play();
   } catch (err) {
-    showTranslateStatus(err.message || 'Could not generate audio right now — try again shortly.');
-    speechState = 'idle';
-    updateReadAloudButton();
+    if (speechBackend !== 'elevenlabs') return;
+    switchToPhoneVoice(err);
   }
 }
 
 function speakNextChunk(voice, langCode) {
+  if (speechBackend !== 'native' || speechState === 'paused') return;
   if (speechChunkIndex >= speechChunks.length) {
     speechState = 'idle';
     updateReadAloudButton();
     return;
   }
   const utter = new SpeechSynthesisUtterance(speechChunks[speechChunkIndex]);
-  utter.lang = langCode;
+  utter.lang = langCode || (voice && voice.lang) || 'en-US';
   if (voice) utter.voice = voice;
   utter.rate = 0.95;
   utter.onend = () => {
+    if (speechBackend !== 'native' || speechState !== 'speaking') return;
     speechChunkIndex++;
-    if (speechState === 'speaking') speakNextChunk(voice, langCode);
+    playNextSpeechChunk();
   };
   utter.onerror = () => {
-    speechChunkIndex++;
-    if (speechState === 'speaking') speakNextChunk(voice, langCode);
+    if (speechBackend !== 'native' || speechState !== 'speaking') return;
+    speechState = 'idle';
+    showTranslateStatus('Your phone could not read this section. Please try again or choose another device voice.');
+    updateReadAloudButton();
   };
+  speechState = 'speaking';
   window.speechSynthesis.speak(utter);
 }
 
 function pauseReading() {
-  if (currentLang === 'en') window.speechSynthesis.pause();
-  else if (ttsAudioEl)      ttsAudioEl.pause();
+  if (speechBackend === 'native') {
+    if (window.speechSynthesis) window.speechSynthesis.pause();
+  } else if (ttsAudioEl) {
+    ttsAudioEl.pause();
+  }
   speechState = 'paused';
   updateReadAloudButton();
 }
 
 function resumeReading() {
-  if (currentLang === 'en') window.speechSynthesis.resume();
-  else if (ttsAudioEl)      ttsAudioEl.play();
+  if (speechBackend === 'native') {
+    if (window.speechSynthesis) window.speechSynthesis.resume();
+  } else if (ttsAudioEl) {
+    ttsAudioEl.play().catch(() => switchToPhoneVoice(new Error('Audio playback could not resume.')));
+  } else {
+    playNextElevenLabsChunk();
+    return;
+  }
   speechState = 'speaking';
   updateReadAloudButton();
 }
 
 function stopReading() {
-  window.speechSynthesis.cancel();
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
   if (ttsAudioEl) { ttsAudioEl.pause(); ttsAudioEl.removeAttribute('src'); }
+  if (speechAudioUrl) {
+    URL.revokeObjectURL(speechAudioUrl);
+    speechAudioUrl = null;
+  }
   speechState = 'idle';
+  speechBackend = 'elevenlabs';
   speechChunkIndex = 0;
   updateReadAloudButton();
 }
