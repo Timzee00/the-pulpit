@@ -90,19 +90,114 @@ async function archiveSearch(q, timeoutMs = REQUEST_TIMEOUT_MS) {
 // Shared source discovery. Versiah calls this directly when a question
 // genuinely needs historical/cultural context; it does not run a second
 // LLM synthesis, so Scripture and external evidence remain separate.
+
+function stripMarkup(value, max = 1200) {
+  return cleanText(String(value || "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'"), max);
+}
+
+function reconstructOpenAlexAbstract(invertedIndex) {
+  if (!invertedIndex || typeof invertedIndex !== "object") return "";
+  const words = [];
+  for (const [word, positions] of Object.entries(invertedIndex)) {
+    if (!Array.isArray(positions)) continue;
+    for (const position of positions) {
+      if (Number.isInteger(position) && position >= 0 && position < 20000) {
+        words.push([position, word]);
+      }
+    }
+  }
+  words.sort((a, b) => a[0] - b[0]);
+  return stripMarkup(words.map(item => item[1]).join(" "), 1600);
+}
+
+// OpenAlex provides a free scholarly works index for basic API use.
+// Records are scholarly metadata leads, not proof that an item is peer reviewed.
+async function openAlexSearch(q, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const params = new URLSearchParams({
+    search: q,
+    "per-page": "5",
+    select: "id,doi,title,publication_year,cited_by_count,primary_location,authorships,abstract_inverted_index,type",
+  });
+  const data = await fetchJson("https://api.openalex.org/works?" + params, timeoutMs);
+  const works = Array.isArray(data?.results) ? data.results : [];
+  return works.map(work => {
+    const authors = Array.isArray(work.authorships)
+      ? work.authorships.slice(0, 4).map(item => item?.author?.display_name).filter(Boolean).join(", ")
+      : "";
+    const publisher = work.primary_location?.source?.display_name || "OpenAlex scholarly index";
+    const year = Number.isInteger(work.publication_year) ? work.publication_year : null;
+    const abstract = reconstructOpenAlexAbstract(work.abstract_inverted_index);
+    const doiUrl = typeof work.doi === "string" && /^https:\/\/doi\.org\//i.test(work.doi)
+      ? work.doi
+      : "";
+    return {
+      title: cleanText(work.title || "Untitled scholarly work", 180),
+      description: abstract || [authors, year, "Abstract not available in this metadata record."].filter(Boolean).join(" · "),
+      type: "Scholarly work metadata",
+      publisher,
+      authors,
+      year,
+      url: doiUrl || (work.id && /^https:\/\/openalex\.org\//i.test(work.id) ? work.id : ""),
+      citedByCount: Number.isFinite(work.cited_by_count) ? work.cited_by_count : null,
+    };
+  }).filter(work => work.url);
+}
+
+// Crossref metadata is deposited by publishers and trusted sources. Abstract
+// availability varies and some abstracts remain copyright-protected.
+async function crossrefSearch(q, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const params = new URLSearchParams({
+    "query.bibliographic": q,
+    rows: "5",
+    select: "DOI,title,author,created,published,published-print,published-online,publisher,container-title,URL,abstract,type",
+  });
+  const data = await fetchJson("https://api.crossref.org/works?" + params, timeoutMs);
+  const items = Array.isArray(data?.message?.items) ? data.message.items : [];
+  return items.map(item => {
+    const title = Array.isArray(item.title) ? item.title[0] : item.title;
+    const authors = Array.isArray(item.author)
+      ? item.author.slice(0, 4).map(author => [author.given, author.family].filter(Boolean).join(" ")).filter(Boolean).join(", ")
+      : "";
+    const dateParts = item.published?.["date-parts"]?.[0] ||
+      item["published-print"]?.["date-parts"]?.[0] ||
+      item["published-online"]?.["date-parts"]?.[0] ||
+      item.created?.["date-parts"]?.[0] || [];
+    const year = Number.isInteger(dateParts[0]) ? dateParts[0] : null;
+    const abstract = stripMarkup(item.abstract || "", 1600);
+    const doi = String(item.DOI || "").trim();
+    return {
+      title: cleanText(title || "Untitled publication", 180),
+      description: abstract || [authors, year, "Abstract not supplied by the metadata depositor."].filter(Boolean).join(" · "),
+      type: "Scholarly publication metadata",
+      publisher: cleanText(item.publisher || (Array.isArray(item["container-title"]) ? item["container-title"][0] : ""), 140) || "Crossref",
+      authors,
+      year,
+      url: /^10\.\d{4,9}\//.test(doi) ? "https://doi.org/" + encodeURIComponent(doi) : (item.URL || ""),
+      citedByCount: null,
+    };
+  }).filter(work => /^https?:\/\//i.test(work.url || ""));
+}
+
 async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS) {
   const q = cleanText(query, 160);
   if (!q) return [];
   const settled = await Promise.allSettled([
-    wikipediaSearch(q, timeoutMs),
+    openAlexSearch(q, timeoutMs),
+    crossrefSearch(q, timeoutMs),
     locSearch(q, timeoutMs),
     archiveSearch(q, timeoutMs),
+    wikipediaSearch(q, timeoutMs),
   ]);
-  const wiki = settled[0].status === "fulfilled" ? settled[0].value : [];
-  const loc = settled[1].status === "fulfilled" ? settled[1].value : [];
-  const archive = settled[2].status === "fulfilled" ? settled[2].value : [];
+  const groups = settled.map(result => result.status === "fulfilled" ? result.value : []);
   const seen = new Set();
-  return [...wiki, ...loc, ...archive]
+  // Lead with scholarly metadata and primary archival collections. Wikipedia
+  // remains a discovery aid, never the sole basis for a historical conclusion.
+  return groups.flat()
     .filter(source => /^https?:\/\//i.test(source.url || "") && !seen.has(source.url) && seen.add(source.url))
     .slice(0, Math.max(1, Math.min(Number(limit) || 10, 10)));
 }
@@ -110,8 +205,8 @@ async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS
 async function synthesize(query, sources) {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key || !sources.length) return null;
-  const evidence = sources.map((s, i) => `[${i + 1}] ${s.title}\nPublisher: ${s.publisher}\nType: ${s.type}\nURL: ${s.url}\nDescription: ${s.description}`).join("\n\n");
-  const prompt = `You are the evidence editor for The Pulpit, a Christian research application.\n\nTopic: ${query}\n\nUse ONLY the supplied source descriptions. Do not invent facts, citations, dates, quotations, or biblical claims. Distinguish canonical Scripture from later Jewish/Christian literature, historical scholarship, folklore, medieval tradition, occult literature, and modern speculation. If the supplied evidence is insufficient, say so. Never call a later work a biblical book. Return strict JSON with keys: summary (string), distinctions (array of strings), caution (string). Keep the summary concise and factual.\n\nSOURCES:\n${evidence}`;
+  const evidence = sources.map((s, i) => `[${i + 1}] ${s.title}\nPublisher: ${s.publisher}\nType: ${s.type}\nAuthors: ${s.authors || "Not listed"}\nYear: ${s.year || "Not listed"}\nURL: ${s.url}\nRetrieved description/abstract: ${s.description}`).join("\n\n");
+  const prompt = `You are the evidence editor for The Pulpit, a Christian research application.\n\nTopic: ${query}\n\nUse ONLY the supplied source descriptions. Do not invent facts, citations, dates, quotations, or biblical claims. Distinguish canonical Scripture from later Jewish/Christian literature, historical scholarship, folklore, medieval tradition, occult literature, and modern speculation. If the supplied evidence is insufficient, say so. Never call a later work a biblical book. Return strict JSON with keys: summary (string), distinctions (array of strings), caution (string), sourceCitations (array of numeric source IDs from the supplied list). Keep the summary concise and factual. Never add an ID that is not in the supplied list.\n\nSOURCES:\n${evidence}`;
 
   const res = await fetch(OPENROUTER_URL, {
     method: "POST",
