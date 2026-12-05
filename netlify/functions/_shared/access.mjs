@@ -8,7 +8,7 @@ function originAllowed(origin) {
  if(!origin)return true;
  let candidate;
  try{candidate=new URL(origin);}catch{return false;}
- if(candidate.protocol!=='https:'||candidate.origin!==origin||candidate.username||candidate.password)return false;
+ if(candidate.protocol!=='https:'||candidate.origin!==origin||candidate.username||candidate.password||candidate.port)return false;
  const canonical=site();
  if(canonical&&candidate.origin===canonical.origin)return true;
  return /^deploy-preview-\d+--the-pulpit\.netlify\.app$/i.test(candidate.hostname);
