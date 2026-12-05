@@ -438,7 +438,8 @@ function renderMessages() {
           const url = /^https?:\\/\\//i.test(source.url || "") ? source.url : "";
           return '<article class="scripture"><div class="scripture-ref">' + escapeHtml(source.title || "Research source") + '</div>' +
             '<div class="scripture-text">' + escapeHtml(source.description || "") + '</div>' +
-            '<div class="scripture-credit">' + escapeHtml(source.publisher || "") + (source.type ? ' · ' + escapeHtml(source.type) : '') +
+            '<div class="scripture-credit">' +
+            [source.authors || "", source.year || "", source.publisher || "", source.type || ""].filter(Boolean).map(escapeHtml).join(" · ") +
             (url ? ' · <a class="research-source-link" href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">Open source</a>' : '') +
             '</div></article>';
         }).join("") +
