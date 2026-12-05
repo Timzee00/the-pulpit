@@ -67,13 +67,23 @@
  async function runTurnstile(cfg){
   await loadTurnstile();
 
-  // The managed widget stays visually absent for ordinary visitors. Cloudflare
-  // shows its checkbox only when its risk signals say interaction is needed.
+  // Keep the verification panel inside the visible viewport, above the
+  // mobile safe area and browser controls, rather than at the top edge.
+  const panel=document.createElement('section');
+  panel.setAttribute('role','status');
+  panel.setAttribute('aria-label','Security verification');
+  panel.style.cssText='position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:2147483000;width:min(360px,calc(100vw - 24px));box-sizing:border-box;padding:12px 14px 10px;background:#fff;color:#202124;border:1px solid rgba(0,0,0,.14);border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.24);display:grid;justify-items:center;gap:8px;text-align:center;';
+  const heading=document.createElement('strong');
+  heading.textContent='Security check';
+  heading.style.cssText='font:600 15px/1.3 Arial,sans-serif;';
+  const message=document.createElement('span');
+  message.textContent='Checking your browser. Complete the check below if asked.';
+  message.style.cssText='font:13px/1.4 Arial,sans-serif;';
   const host=document.createElement('div');
-  host.setAttribute('aria-label','Security verification');
-  host.setAttribute('aria-live','polite');
-  host.style.cssText='position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483000;max-width:calc(100vw - 24px);';
-  document.body.appendChild(host);
+  host.setAttribute('aria-label','Human verification challenge');
+  host.style.cssText='width:100%;display:flex;justify-content:center;align-items:center;min-height:65px;';
+  panel.append(heading,message,host);
+  document.body.appendChild(panel);
 
   await new Promise((resolve,reject)=>{
    let widget;
@@ -87,7 +97,7 @@
     if(widget!==undefined && window.turnstile){
      try{window.turnstile.remove(widget);}catch{}
     }
-    host.remove();
+    panel.remove();
     error?reject(error):resolve();
    }
 
@@ -97,6 +107,7 @@
      action:'pulpit_access',
      theme:'auto',
      appearance:'interaction-only',
+     size:window.matchMedia('(max-width: 420px)').matches?'compact':'normal',
      callback:async token=>{
       try{
        const response=await originalFetch('/api/session',{
