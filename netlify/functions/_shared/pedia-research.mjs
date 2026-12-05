@@ -217,46 +217,90 @@ async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS
 }
 
 async function synthesize(query, sources) {
-  const key = process.env.OPENROUTER_API_KEY;
-  if (!key || !sources.length) return null;
+  if (!sources.length) return null;
   const evidence = sources.map((s, i) => `[${i + 1}] ${s.title}\nPublisher: ${s.publisher}\nType: ${s.type}\nAuthors: ${s.authors || "Not listed"}\nYear: ${s.year || "Not listed"}\nURL: ${s.url}\nRetrieved description/abstract: ${s.description}`).join("\n\n");
   const prompt = `You are the evidence editor for The Pulpit, a Christian research application.\n\nTopic: ${query}\n\nUse ONLY the supplied source descriptions and abstracts. Do not invent facts, citations, dates, quotations, or biblical claims. Distinguish canonical Scripture from later Jewish/Christian literature, historical scholarship, folklore, medieval tradition, occult literature, and modern speculation. If the supplied evidence is insufficient, say so. Never call a later work a biblical book. Treat catalogue metadata as a discovery lead, not as proof that a work is peer reviewed or that the full text supports a claim. Distinguish publication date from the date of the historical event discussed. Return strict JSON with keys: summary (string), distinctions (array of strings), caution (string), sourceCitations (array of numeric source IDs from the supplied list). Every substantive historical claim in the summary must be supported by at least one source ID. Keep the summary concise and factual. Never add an ID that is not in the supplied list.\n\nSOURCES:\n${evidence}`;
 
-  const res = await fetch(OPENROUTER_URL, {
-    method: "POST",
-    signal: AbortSignal.timeout(12000),
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model: process.env.PULPITPEDIA_RESEARCH_MODEL || "openrouter/free",
-      messages: [{ role: "user", content: prompt }],
-      temperature: 0.1,
-      max_tokens: 900,
-      response_format: { type: "json_object" },
-    }),
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`Research synthesis failed (${res.status})`);
-  let data;
-  try { data = JSON.parse(text); } catch { throw new Error("Research provider returned invalid JSON."); }
-  const content = data?.choices?.[0]?.message?.content;
-  if (!content) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(content);
-  } catch {
-    const match = String(content).match(/\{[\s\S]*\}/);
-    if (!match) return null;
-    try { parsed = JSON.parse(match[0]); } catch { return null; }
+  const candidates = [];
+  const groqKey = process.env.GROQ_API_KEY;
+  const openrouterKey = process.env.OPENROUTER_API_KEY;
+  if (groqKey) {
+    candidates.push({
+      name: "Groq",
+      endpoint: "https://api.groq.com/openai/v1/chat/completions",
+      key: groqKey,
+      model: process.env.PULPITPEDIA_GROQ_MODEL || "openai/gpt-oss-120b",
+    });
   }
-  if (!parsed || typeof parsed.summary !== "string") return null;
-  const citations = Array.isArray(parsed.sourceCitations) ? parsed.sourceCitations : [];
-  if (!citations.length || !citations.every(id => Number.isInteger(id) && id >= 1 && id <= sources.length)) return null;
-  return {
-    summary: cleanText(parsed.summary, 2200),
-    distinctions: Array.isArray(parsed.distinctions) ? parsed.distinctions.filter(item => typeof item === "string").slice(0, 8).map(item => cleanText(item, 500)) : [],
-    caution: cleanText(parsed.caution, 700),
-    sourceCitations: [...new Set(citations)],
-  };
+  if (openrouterKey) {
+    candidates.push({
+      name: "OpenRouter",
+      endpoint: OPENROUTER_URL,
+      key: openrouterKey,
+      model: process.env.PULPITPEDIA_RESEARCH_MODEL || "openrouter/free",
+    });
+  }
+  if (!candidates.length) return null;
+
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      const headers = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${candidate.key}`,
+      };
+      if (candidate.name === "OpenRouter") {
+        headers["HTTP-Referer"] = "https://the-pulpit.netlify.app";
+        headers["X-Title"] = "The Pulpit — Pulpitpedia Research";
+      }
+      const res = await fetch(candidate.endpoint, {
+        method: "POST",
+        signal: AbortSignal.timeout(10000),
+        headers,
+        body: JSON.stringify({
+          model: candidate.model,
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0.1,
+          max_tokens: 900,
+          response_format: { type: "json_object" },
+        }),
+      });
+      const raw = await res.text();
+      if (!res.ok) throw new Error(`${candidate.name} returned HTTP ${res.status}`);
+      let data;
+      try { data = JSON.parse(raw); } catch { throw new Error("Research provider returned invalid JSON."); }
+      const rawContent = data?.choices?.[0]?.message?.content;
+      if (!rawContent) throw new Error("Research provider returned empty content.");
+
+      let parsed;
+      try { parsed = JSON.parse(rawContent); }
+      catch {
+        const match = String(rawContent).match(/\{[\s\S]*\}/);
+        if (!match) throw new Error("Research provider returned invalid JSON content.");
+        try { parsed = JSON.parse(match[0]); }
+        catch { throw new Error("Research provider returned invalid JSON content."); }
+      }
+      if (!parsed || typeof parsed.summary !== "string") throw new Error("Research provider omitted the summary.");
+      const citations = Array.isArray(parsed.sourceCitations) ? parsed.sourceCitations : [];
+      if (!citations.length || !citations.every(id => Number.isInteger(id) && id >= 1 && id <= sources.length)) {
+        throw new Error("Research provider returned invalid source citations.");
+      }
+      return {
+        summary: cleanText(parsed.summary, 2200),
+        distinctions: Array.isArray(parsed.distinctions)
+          ? parsed.distinctions.filter(item => typeof item === "string").slice(0, 8).map(item => cleanText(item, 500))
+          : [],
+        caution: cleanText(parsed.caution, 700),
+        sourceCitations: [...new Set(citations)],
+        model: candidate.name + "/" + candidate.model,
+      };
+    } catch (error) {
+      lastError = error;
+      console.warn("[pedia-research] provider fallback", candidate.name);
+    }
+  }
+  if (lastError) console.error("[pedia-research] synthesis unavailable after provider fallback");
+  return null;
 }
 
 const run = async (event) => {
