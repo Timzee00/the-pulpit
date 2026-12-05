@@ -717,6 +717,8 @@ let speechBackend     = 'elevenlabs'; // Always try ElevenLabs first; switch to 
 let speechFallbackVoice = null;
 let speechFallbackLang = 'en-US';
 let speechAudioUrl    = null;
+let speechRunId       = 0;
+let speechAudioRunId   = 0;
 let voicesReady       = false;
 
 // ============================================================
@@ -1228,6 +1230,7 @@ function startReading() {
 
   speechChunks = buildReadableSermon(sermonForLang);
   speechChunkIndex = 0;
+  speechRunId++;
   speechBackend = 'elevenlabs';
   const langCode = SPEECH_LANG_CODES[currentLang] || 'en-US';
   const picked = (window.speechSynthesis && typeof SpeechSynthesisUtterance === 'function')
@@ -1252,7 +1255,7 @@ function getAudioEl() {
   if (!ttsAudioEl) {
     ttsAudioEl = new Audio();
     ttsAudioEl.addEventListener('ended', () => {
-      if (speechState !== 'speaking' || speechBackend !== 'elevenlabs') return;
+      if (speechState !== 'speaking' || speechBackend !== 'elevenlabs' || speechAudioRunId !== speechRunId) return;
       if (speechAudioUrl) {
         URL.revokeObjectURL(speechAudioUrl);
         speechAudioUrl = null;
@@ -1264,7 +1267,8 @@ function getAudioEl() {
   return ttsAudioEl;
 }
 
-function playNextSpeechChunk() {
+function playNextSpeechChunk(runId = speechRunId) {
+  if (runId !== speechRunId || speechState === 'paused') return;
   if (speechBackend === 'native') {
     if (typeof SpeechSynthesisUtterance !== 'function' || !window.speechSynthesis) {
       speechState = 'idle';
@@ -1272,13 +1276,14 @@ function playNextSpeechChunk() {
       updateReadAloudButton();
       return;
     }
-    speakNextChunk(speechFallbackVoice, speechFallbackLang);
+    speakNextChunk(speechFallbackVoice, speechFallbackLang, runId);
   } else {
-    playNextElevenLabsChunk();
+    playNextElevenLabsChunk(runId);
   }
 }
 
-function switchToPhoneVoice(error) {
+function switchToPhoneVoice(error, runId = speechRunId) {
+  if (runId !== speechRunId) return;
   speechBackend = 'native';
   if (speechAudioUrl) {
     URL.revokeObjectURL(speechAudioUrl);
@@ -1297,11 +1302,11 @@ function switchToPhoneVoice(error) {
   speechState = 'speaking';
   showTranslateStatus('ElevenLabs is unavailable. Continuing with your phone’s voice.');
   updateReadAloudButton();
-  playNextSpeechChunk();
+  playNextSpeechChunk(runId);
 }
 
-async function playNextElevenLabsChunk() {
-  if (speechBackend !== 'elevenlabs' || speechState === 'paused') return;
+async function playNextElevenLabsChunk(runId = speechRunId) {
+  if (runId !== speechRunId || speechBackend !== 'elevenlabs' || speechState === 'paused') return;
   if (speechChunkIndex >= speechChunks.length) {
     speechState = 'idle';
     updateReadAloudButton();
@@ -1321,21 +1326,22 @@ async function playNextElevenLabsChunk() {
       throw new Error(err.error || 'Voice generation failed.');
     }
     const blob = await res.blob();
-    if (speechBackend !== 'elevenlabs') return;
+    if (runId !== speechRunId || speechBackend !== 'elevenlabs') return;
     speechAudioUrl = URL.createObjectURL(blob);
     const audio = getAudioEl();
+    speechAudioRunId = runId;
     audio.src = speechAudioUrl;
     speechState = 'speaking';
     updateReadAloudButton();
     await audio.play();
   } catch (err) {
-    if (speechBackend !== 'elevenlabs') return;
-    switchToPhoneVoice(err);
+    if (runId !== speechRunId || speechBackend !== 'elevenlabs') return;
+    switchToPhoneVoice(err, runId);
   }
 }
 
-function speakNextChunk(voice, langCode) {
-  if (speechBackend !== 'native' || speechState === 'paused') return;
+function speakNextChunk(voice, langCode, runId = speechRunId) {
+  if (runId !== speechRunId || speechBackend !== 'native' || speechState === 'paused') return;
   if (speechChunkIndex >= speechChunks.length) {
     speechState = 'idle';
     updateReadAloudButton();
@@ -1346,12 +1352,12 @@ function speakNextChunk(voice, langCode) {
   if (voice) utter.voice = voice;
   utter.rate = 0.95;
   utter.onend = () => {
-    if (speechBackend !== 'native' || speechState !== 'speaking') return;
+    if (runId !== speechRunId || speechBackend !== 'native' || speechState !== 'speaking') return;
     speechChunkIndex++;
-    playNextSpeechChunk();
+    playNextSpeechChunk(runId);
   };
   utter.onerror = () => {
-    if (speechBackend !== 'native' || speechState !== 'speaking') return;
+    if (runId !== speechRunId || speechBackend !== 'native' || speechState !== 'speaking') return;
     speechState = 'idle';
     showTranslateStatus('Your phone could not read this section. Please try again or choose another device voice.');
     updateReadAloudButton();
@@ -1384,6 +1390,7 @@ function resumeReading() {
 }
 
 function stopReading() {
+  speechRunId++;
   if (window.speechSynthesis) window.speechSynthesis.cancel();
   if (ttsAudioEl) { ttsAudioEl.pause(); ttsAudioEl.removeAttribute('src'); }
   if (speechAudioUrl) {
