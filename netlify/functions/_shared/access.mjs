@@ -11,7 +11,7 @@ function originAllowed(origin) {
  if(candidate.protocol!=='https:'||candidate.origin!==origin||candidate.username||candidate.password)return false;
  const canonical=site();
  if(canonical&&candidate.origin===canonical.origin)return true;
- return /^deploy-preview-\\d+--the-pulpit\\.netlify\\.app$/i.test(candidate.hostname);
+ return /^deploy-preview-\d+--the-pulpit\.netlify\.app$/i.test(candidate.hostname);
 }
 function missing() { const names=['PUBLIC_SITE_URL','TURNSTILE_SITE_KEY','TURNSTILE_SECRET_KEY','UPSTASH_REDIS_REST_URL','UPSTASH_REDIS_REST_TOKEN','SESSION_SIGNING_SECRET']; const absent=names.filter(n=>!env(n)); if (!site() && !absent.includes('PUBLIC_SITE_URL')) absent.push('PUBLIC_SITE_URL'); if(env('SESSION_SIGNING_SECRET').length<32 && !absent.includes('SESSION_SIGNING_SECRET')) absent.push('SESSION_SIGNING_SECRET'); try {if(new URL(env("UPSTASH_REDIS_REST_URL")).protocol!=="https:" && !absent.includes("UPSTASH_REDIS_REST_URL"))absent.push("UPSTASH_REDIS_REST_URL");}catch{if(!absent.includes("UPSTASH_REDIS_REST_URL"))absent.push("UPSTASH_REDIS_REST_URL");} return absent; }
 async function timedJson(url, options={}, ms=4000) { const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),ms);try { const res=await fetch(url,{...options,signal:ctrl.signal}); if(!res.ok) throw new Error('Upstream unavailable');return await res.json(); }finally{clearTimeout(timer);} }
