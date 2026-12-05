@@ -262,7 +262,7 @@ function buildAnswerPrompt(message, history, passages, mode, language, researchS
     "",
     "For study mode only, when the user requests a reading plan, include up to 7 plan days. Each day uses only verified evidence IDs. Otherwise plan must be an empty array. If no Scripture evidence was found, citations and plan must be empty.",
     "Return ONLY JSON with this exact shape:",
-    '{"answer":"Warm, clear answer in the requested language, without quotations. Usually 120-220 words.","reflection":"One useful question or practice.","prayer":"A short optional prayer, not a quotation.","note":"Optional context note.","citations":[1],"researchCitations":[1],"plan":[{"day":1,"focus":"A practice or study question without quotations or reference strings","citations":[1]}]}'
+    '{"answer":"Warm, clear answer in the requested language, without quotations. Usually 120-220 words.","reflection":"One useful question or practice.","prayer":"A short optional prayer, not a quotation.","note":"Optional context note.","citations":[1],"researchCitations":[],"plan":[{"day":1,"focus":"A practice or study question without quotations or reference strings","citations":[1]}]}'
   ].join("\n");
 }
 
