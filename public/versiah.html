@@ -671,30 +671,31 @@ async function toggleSpeech(messageIndex) {
   const languageBase = language.toLowerCase().split("-")[0];
   const hasSpeechSynthesis = !!(window.speechSynthesis && typeof SpeechSynthesisUtterance === "function");
 
-  if (hasSpeechSynthesis) {
+  // ElevenLabs is the preferred voice provider. Use the phone's built-in
+  // speech engine only if the API request or audio playback fails.
+  try {
+    await startRemoteSpeech(text, languageBase, runId);
+    return;
+  } catch (remoteError) {
+    if (runId !== speechRunId) return;
+    if (!hasSpeechSynthesis) {
+      finishSpeech(runId, "ElevenLabs could not read this response and this browser has no built-in voice fallback. " +
+        (remoteError && remoteError.message ? remoteError.message : ""));
+      return;
+    }
+
     let voices = [];
     try { voices = window.speechSynthesis.getVoices() || []; } catch {}
     const matchingVoice = voices.find(function(voice) {
       return String(voice.lang || "").toLowerCase().split("-")[0] === languageBase;
     });
-    if (languageBase === "en" || matchingVoice) {
-      speechChunks = splitSpeechText(text);
-      speechChunkIndex = 0;
-      speechVoice = matchingVoice || voices.find(v => /^en(-|$)/i.test(v.lang || "")) || null;
-      speechMode = "native";
-      setSpeechStatus("Reading…");
-      speakNextChunk(runId);
-      renderMessages();
-      return;
-    }
-  }
-
-  try {
-    await startRemoteSpeech(text, languageBase, runId);
-  } catch (error) {
-    if (runId !== speechRunId) return;
-    finishSpeech(runId, "Could not start voice reading. Check your voice-service setup or install a matching voice on your phone. " +
-      (error && error.message ? error.message : ""));
+    speechChunks = splitSpeechText(text);
+    speechChunkIndex = 0;
+    speechVoice = matchingVoice || null;
+    speechMode = "native";
+    setSpeechStatus("ElevenLabs unavailable. Switching to your phone's voice…");
+    renderMessages();
+    speakNextChunk(runId);
   }
 }
 
