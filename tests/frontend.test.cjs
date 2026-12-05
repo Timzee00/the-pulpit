@@ -29,3 +29,11 @@ test('Versiah speech chunking normalizes line breaks and keeps all words',()=>{
   assert.equal(chunks.join(" "), "alpha beta gamma");
   assert.ok(chunks.every(chunk=>chunk.length<=10));
 });
+
+test('Versiah attempts ElevenLabs before falling back to device speech',()=>{
+  const page=ui();
+  const source=require('node:fs').readFileSync('public/versiah.html','utf8');
+  const remote=source.indexOf('await startRemoteSpeech(text, languageBase, runId)');
+  const fallback=source.indexOf('ElevenLabs unavailable. Switching to your phone');
+  assert.ok(remote >= 0 && fallback > remote);
+});
