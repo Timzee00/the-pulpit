@@ -323,7 +323,7 @@ const run = async (event) => {
       query: q,
       answer,
       sources,
-      methodology: "External source discovery from Wikimedia, Library of Congress, and Internet Archive; synthesis is constrained to returned source descriptions and explicitly labels uncertainty.",
+      methodology: "External source discovery from OpenAlex and Crossref scholarly metadata, Library of Congress and Internet Archive catalogues, plus Wikipedia as a secondary discovery aid. Synthesis uses only retrieved abstracts/descriptions, records cited source IDs, and does not imply full-text review or peer review.",
     };
     if (researchCache.size >= 100) researchCache.delete(researchCache.keys().next().value);
     researchCache.set(q.toLowerCase(), { value, at: Date.now() });
@@ -334,5 +334,5 @@ const run = async (event) => {
   }
 };
 
-export {run, discoverSources};
-export default {run, discoverSources};
+export {run, discoverSources, synthesize};
+export default {run, discoverSources, synthesize};
