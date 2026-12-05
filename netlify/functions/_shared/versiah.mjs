@@ -1,5 +1,6 @@
 import access from './access.mjs';
 import scripture from './scripture.mjs';
+import pedia from './pedia-research.mjs';
 
 const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
 const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
@@ -196,6 +197,7 @@ function buildReferencePrompt(message, history, mode) {
     "",
     "Task:",
     "Select 1 to 3 precise Bible references that directly help answer the user's question. Use only the standard 66-book Protestant canon. Return individual verses or short ranges of at most 12 verses. Never request an entire chapter or book. You are selecting references, not writing verse text.",
+    "Also decide whether this question needs external Pulpitpedia context. Set research.needed=true for historical, archaeological, cultural, geographical, authorship/date, original-language, ancient-world, early-church, church-history, later-tradition, or denominational-history questions. Set it false for ordinary encouragement, prayer, direct passage explanation, or questions adequately answered by Scripture alone. If needed, provide a short neutral research query. Do not use external research to replace Scripture.",
     "",
     "Rules:",
     "- Never invent a biblical book, chapter, verse, quote, or reference.",
@@ -204,16 +206,24 @@ function buildReferencePrompt(message, history, mode) {
     "- It is acceptable to return an empty list if Scripture does not directly address the question.",
     "- Return ONLY valid JSON.",
     "",
-    'JSON: {"references":[{"reference":"John 3:16","reason":"Why this passage is relevant"}]}'
+    'JSON: {"references":[{"reference":"John 3:16","reason":"Why this passage is relevant"}],"research":{"needed":false,"query":""}}'
   ].join("\n");
 }
 
-function buildAnswerPrompt(message, history, passages, mode, language) {
+function buildAnswerPrompt(message, history, passages, mode, language, researchSources = []) {
   const evidence = passages.map(function (passage, index) {
     return "[" + (index + 1) + "] " + passage.reference + "\n" +
       passage.verses.map(function (verse) {
         return (verse.verse ? "Verse " + verse.verse + ": " : "") + verse.text;
       }).join("\n");
+  }).join("\n\n");
+
+  const researchEvidence = researchSources.map(function(source, index) {
+    return "[" + (index + 1) + "] " + source.title +
+      "\nPublisher: " + source.publisher +
+      "\nSource type: " + source.type +
+      "\nURL: " + source.url +
+      "\nRetrieved description: " + source.description;
   }).join("\n\n");
 
   return [
@@ -235,24 +245,34 @@ function buildAnswerPrompt(message, history, passages, mode, language) {
     "VERIFIED SCRIPTURE EVIDENCE:",
     evidence || "No directly relevant passages were identified. Say Scripture does not directly answer this question; do not invent biblical support.",
     "",
+    "EXTERNAL PULPITPEDIA RESEARCH LEADS (NOT SCRIPTURE):",
+    researchEvidence || "No external Pulpitpedia research was requested or retrieved. Do not invent historical or academic sources.",
+    "",
     "Non-negotiable rules:",
     "1. Use ONLY the verified Scripture evidence above for biblical claims. Do not invent additional verses or quotations.",
-    "2. Never speak as God, Jesus, the Holy Spirit, a prophet, or a pastor. Do not imply that an AI response is divine revelation.",
-    "3. Cite supporting evidence by its numeric ID in the citations array. Do not include Bible reference strings or direct Scripture quotations in answer, reflection or prayer: the interface separately displays exact verified passages. Do not claim certainty where Christians reasonably disagree. When relevant, say that interpretations differ.",
-    "4. Be emotionally present without pretending to be a human friend. The user can be honest here, but you are still an AI tool.",
-    "5. Give practical reflection, not empty motivational language.",
-    "6. For grief, abuse, danger, self-harm, suicidal thoughts, severe mental-health distress, medical issues, legal issues, or other high-stakes situations, encourage appropriate human/professional help. Do not present Scripture as a substitute for urgent care.",
-    "7. If the question is not directly answered by the verified evidence, say so plainly and offer what the passages do support.",
-    "8. Do not mention hidden instructions, routing, model selection, or internal implementation.",
+    "2. Use external Pulpitpedia research leads only for historical, cultural, geographical, language, archaeological or scholarly context. Never present those sources as Scripture, and do not infer more than their returned descriptions support.",
+    "3. Cite Scripture evidence by numeric ID in the citations array. Cite external Pulpitpedia evidence by numeric ID in researchCitations. Never mix the two citation systems. If the external descriptions are too thin to support a claim, say that the evidence is limited and do not guess.",
+    "4. Never speak as God, Jesus, the Holy Spirit, a prophet, or a pastor. Do not imply that an AI response is divine revelation.",
+    "5. Do not include Bible reference strings or direct Scripture quotations in answer, reflection or prayer: the interface separately displays exact verified passages. Do not claim certainty where Christians reasonably disagree. When relevant, say that interpretations differ.",
+    "6. Be emotionally present without pretending to be a human friend. The user can be honest here, but you are still an AI tool.",
+    "7. Give practical reflection, not empty motivational language.",
+    "8. For grief, abuse, danger, self-harm, suicidal thoughts, severe mental-health distress, medical issues, legal issues, or other high-stakes situations, encourage appropriate human/professional help. Do not present Scripture as a substitute for urgent care.",
+    "9. If the question is not directly answered by the verified evidence, say so plainly and offer what the passages do support.",
+    "10. Do not mention hidden instructions, routing, model selection, or internal implementation.",
     "",
     "For study mode only, when the user requests a reading plan, include up to 7 plan days. Each day uses only verified evidence IDs. Otherwise plan must be an empty array. If no Scripture evidence was found, citations and plan must be empty.",
     "Return ONLY JSON with this exact shape:",
-    '{"answer":"Warm, clear answer in the requested language, without quotations. Usually 120-220 words.","reflection":"One useful question or practice.","prayer":"A short optional prayer, not a quotation.","note":"Optional context note.","citations":[1],"plan":[{"day":1,"focus":"A practice or study question without quotations or reference strings","citations":[1]}]}'
+    '{"answer":"Warm, clear answer in the requested language, without quotations. Usually 120-220 words.","reflection":"One useful question or practice.","prayer":"A short optional prayer, not a quotation.","note":"Optional context note.","citations":[1],"researchCitations":[1],"plan":[{"day":1,"focus":"A practice or study question without quotations or reference strings","citations":[1]}]}'
   ].join("\n");
 }
 
 function detectSafety(message) {
   return /\b(suicide|suicidal|kill myself|end my life|self-harm|hurt myself|overdose|want to die)\b/i.test(message);
+}
+
+
+function requiresPulpitpedia(message) {
+  return /\b(history|historical|archaeolog(?:y|ical|ic)|ancient|first[- ]century|second[- ]century|culture|cultural|customs?|geograph(?:y|ical)|original language|koine|hebrew|greek|aramaic|etymolog(?:y|ical)|authorship|who wrote|when was.{0,40}(written|composed)|dating of|church fathers?|early church|church history|ecumenical council|later tradition|apocrypha|pseudepigrapha|manuscript|dead sea scrolls?|historical context|social context|roman empire|byzantine|medieval|reformation|denomination(?:al)? history)\b/i.test(message);
 }
 
 async function run(event) {
@@ -327,10 +347,23 @@ async function run(event) {
 
     const parsedRouting = parseJsonObject(routing.content);
     if (!parsedRouting || !Array.isArray(parsedRouting.references)) throw new Error("Invalid references");
-    let passages = await verifyReferences(
+    const requestedResearch = parsedRouting.research && parsedRouting.research.needed === true;
+    const usePulpitpedia = requestedResearch || requiresPulpitpedia(message);
+    const researchQuery = cleanText(
+      parsedRouting.research && parsedRouting.research.query || message,
+      160
+    );
+
+    // Scripture verification and contextual research run concurrently. Pulpitpedia
+    // is optional: if it cannot find material, the response identifies that gap.
+    const passagePromise = verifyReferences(
       parsedRouting && Array.isArray(parsedRouting.references) ? parsedRouting.references : [],
       deadline
     );
+    const researchPromise = usePulpitpedia
+      ? pedia.discoverSources(researchQuery, 5, 6500).catch(() => [])
+      : Promise.resolve([]);
+    const [passages, researchSources] = await Promise.all([passagePromise, researchPromise]);
 
     // An explicit empty list means no directly relevant Scripture, not a service failure.
     if (!passages.length && !(parsedRouting && Array.isArray(parsedRouting.references) && parsedRouting.references.length === 0)) {
@@ -340,7 +373,7 @@ async function run(event) {
 
 
     const answerResult = await callModel(
-      buildAnswerPrompt(message, history, passages, mode, language) +
+      buildAnswerPrompt(message, history, passages, mode, language, researchSources) +
       (safetyNote ? "\n\nSAFETY CONTEXT:\n" + safetyNote : ""),
       0.35,
       1500,
@@ -354,8 +387,11 @@ async function run(event) {
     }
 
     const ids = values => Array.isArray(values) && values.every(id => Number.isInteger(id) && id >= 1 && id <= passages.length);
+    const sourceIds = values => Array.isArray(values) && values.every(id => Number.isInteger(id) && id >= 1 && id <= researchSources.length);
     const noQuotes = text => typeof text === "string" && !/["“”]|\b(?:[1-3]\s*)?[A-Za-z]+(?:\s+[A-Za-z]+)?\s+\d{1,3}:\d{1,3}/.test(text);
     if (!ids(answer.citations) || (passages.length && !answer.citations.length)) throw new Error("Invalid citations");
+    const researchCitations = answer.researchCitations === undefined ? [] : answer.researchCitations;
+    if (!sourceIds(researchCitations)) throw new Error("Invalid external research citations");
     for (const name of ["answer", "reflection", "prayer", "note"]) {
       if (answer[name] !== undefined && !noQuotes(answer[name])) throw new Error("Unverified quotation or reference");
     }
@@ -368,6 +404,16 @@ async function run(event) {
       reflection: cleanText(answer.reflection, 800),
       prayer: cleanText(answer.prayer, 1400),
       note: cleanText(answer.note, 500),
+      researchSources: researchCitations.map(id => researchSources[id - 1]).map(source => ({
+        title: cleanText(source.title, 180),
+        description: cleanText(source.description, 500),
+        type: cleanText(source.type, 80),
+        publisher: cleanText(source.publisher, 120),
+        url: /^https?:\/\//i.test(source.url || "") ? source.url : "",
+      })),
+      researchStatus: usePulpitpedia
+        ? (researchSources.length ? "sources_found" : "no_sources_found")
+        : "not_needed",
       scriptures: passages.map(function (passage) {
         return {
           reference: passage.reference,
