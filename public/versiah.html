@@ -428,8 +428,27 @@ function renderMessages() {
         '<div class="scripture-credit">World English Bible (WEB)</div></div>';
     }).join("");
 
+    let researchHtml = "";
+    const researchSources = Array.isArray(payload.researchSources)
+      ? payload.researchSources.filter(source => source && typeof source === "object")
+      : [];
+    if (researchSources.length) {
+      researchHtml = '<div class="scriptures"><div class="message-label">Pulpitpedia research context</div>' +
+        researchSources.map(function(source) {
+          const url = /^https?:\\/\\//i.test(source.url || "") ? source.url : "";
+          return '<article class="scripture"><div class="scripture-ref">' + escapeHtml(source.title || "Research source") + '</div>' +
+            '<div class="scripture-text">' + escapeHtml(source.description || "") + '</div>' +
+            '<div class="scripture-credit">' + escapeHtml(source.publisher || "") + (source.type ? ' · ' + escapeHtml(source.type) : '') +
+            (url ? ' · <a class="research-source-link" href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">Open source</a>' : '') +
+            '</div></article>';
+        }).join("") +
+        '<div class="note">These are external research references, not Bible passages. Check the original publications for full context.</div></div>';
+    } else if (payload.researchStatus === "no_sources_found") {
+      researchHtml = '<div class="note">Pulpitpedia was consulted, but no usable external research references were found for this question.</div>';
+    }
+
     let extra = "";
-    if (Array.isArray(payload.citations) && payload.citations.length) extra += '<div class="note">Based on: ' + payload.citations.map(escapeHtml).join(' · ') + '</div>';
+    if (Array.isArray(payload.citations) && payload.citations.length) extra += '<div class="note">Based on Scripture: ' + payload.citations.map(escapeHtml).join(' · ') + '</div>';
     if (Array.isArray(payload.plan) && payload.plan.length) extra += '<div class="reflection"><strong>Study plan</strong>' + payload.plan.filter(day => day && typeof day === "object").map(day => '<p><b>Day ' + escapeHtml(day.day) + '</b>: ' + escapeHtml(day.focus) + '<br>' + (Array.isArray(day.references) ? day.references.map(escapeHtml).join(' · ') : '') + '</p>').join('') + '</div>';
     if (payload.reflection) {
       extra += '<div class="reflection"><strong>Carry this with you</strong><p>' + escapeHtml(payload.reflection) + '</p></div>';
@@ -455,6 +474,7 @@ function renderMessages() {
       '</div>' +
       '<div class="message-text">' + escapeHtml(payload.answer || item.text || "") + '</div>' +
       (extra ? '<div class="assistant-grid">' + extra + '</div>' : '') +
+      researchHtml +
       (scriptureHtml ? '<div class="scriptures">' + scriptureHtml + '</div>' : '') +
       '</article></div>';
   }).join("");
