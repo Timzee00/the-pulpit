@@ -32,7 +32,10 @@ test('historical context questions retrieve Pulpitpedia sources and cite them se
     const address = String(url);
     requests.push(address);
     if (address === 'https://redis.test/') {
-      return new Response(JSON.stringify({result: 1}));
+      const command = JSON.parse(opts.body);
+      return new Response(JSON.stringify({
+        result: command[0] === 'GET' ? null : command[0] === 'SET' ? 'OK' : 1
+      }));
     }
     if (address.startsWith('https://bible-api.com/')) {
       return new Response(JSON.stringify({
