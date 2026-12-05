@@ -163,6 +163,11 @@ h1{
 .message-label{font:600 9px 'Cinzel',serif;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
 .user .message-label{color:#cc8c9c}
 .message-text{font:400 18px/1.66 'Cormorant Garamond',serif;color:var(--parchment);white-space:pre-wrap;overflow-wrap:anywhere}
+.message-actions{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 11px}
+.message-actions .ghost-btn{border-color:rgba(201,168,76,.28);color:var(--gold-light);font-size:10px}
+.message-actions .ghost-btn[aria-pressed="true"]{background:var(--gold-soft);border-color:var(--gold)}
+.message-actions .ghost-btn:disabled{opacity:.55;cursor:wait}
+.speech-status{min-height:16px;margin:0 0 10px;color:var(--muted);font-size:11px;line-height:1.5}
 .assistant-grid{display:grid;gap:12px}
 .reflection,.prayer{
   padding:14px 15px;border-radius:12px;
@@ -289,6 +294,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--gold-light);outline
     </div>
 
     <div id="conversation" class="conversation" role="log" aria-label="Conversation" aria-live="polite"></div>
+    <div id="speechStatus" class="speech-status" role="status" aria-live="polite"></div>
     <label class="hint"><input type="checkbox" id="rememberHistory"> Save this conversation on this device</label>
 
     <div class="composer-card">
@@ -328,6 +334,17 @@ const count = document.getElementById("count");
 const rememberHistory = document.getElementById("rememberHistory");
 const exportBtn = document.getElementById("exportBtn");
 const source = new URLSearchParams(location.search).get("source") || "";
+const speechStatus = document.getElementById("speechStatus");
+const SPEECH_LOCALES = { en: "en-NG", yo: "yo-NG", ha: "ha-NG", ig: "ig-NG" };
+let speechMessageIndex = -1;
+let speechMode = "idle";
+let speechRunId = 0;
+let speechChunks = [];
+let speechChunkIndex = 0;
+let speechUtterance = null;
+let speechVoice = null;
+let activeAudio = null;
+let activeAudioUrl = null;
 
 function escapeHtml(value) {
   return String(value || "")
@@ -392,7 +409,7 @@ function renderMessages() {
     return;
   }
 
-  conversation.innerHTML = state.messages.map(function(item) {
+  conversation.innerHTML = state.messages.map(function(item, messageIndex) {
     if (item.role === "user") {
       return '<div class="message-row user"><article class="message"><div class="message-label">You</div><div class="message-text">' +
         escapeHtml(item.text) + '</div></article></div>';
@@ -411,8 +428,28 @@ function renderMessages() {
         '<div class="scripture-credit">World English Bible (WEB)</div></div>';
     }).join("");
 
+    let researchHtml = "";
+    const researchSources = Array.isArray(payload.researchSources)
+      ? payload.researchSources.filter(source => source && typeof source === "object")
+      : [];
+    if (researchSources.length) {
+      researchHtml = '<div class="scriptures"><div class="message-label">Pulpitpedia research context</div>' +
+        researchSources.map(function(source) {
+          const url = /^https?:\/\//i.test(source.url || "") ? source.url : "";
+          return '<article class="scripture"><div class="scripture-ref">' + escapeHtml(source.title || "Research source") + '</div>' +
+            '<div class="scripture-text">' + escapeHtml(source.description || "") + '</div>' +
+            '<div class="scripture-credit">' +
+            [source.authors || "", source.year || "", source.publisher || "", source.type || ""].filter(Boolean).map(escapeHtml).join(" · ") +
+            (url ? ' · <a class="research-source-link" href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">Open source</a>' : '') +
+            '</div></article>';
+        }).join("") +
+        '<div class="note">These are external research references, not Bible passages. Check the original publications for full context.</div></div>';
+    } else if (payload.researchStatus === "no_sources_found") {
+      researchHtml = '<div class="note">Pulpitpedia was consulted, but no usable external research references were found for this question.</div>';
+    }
+
     let extra = "";
-    if (Array.isArray(payload.citations) && payload.citations.length) extra += '<div class="note">Based on: ' + payload.citations.map(escapeHtml).join(' · ') + '</div>';
+    if (Array.isArray(payload.citations) && payload.citations.length) extra += '<div class="note">Based on Scripture: ' + payload.citations.map(escapeHtml).join(' · ') + '</div>';
     if (Array.isArray(payload.plan) && payload.plan.length) extra += '<div class="reflection"><strong>Study plan</strong>' + payload.plan.filter(day => day && typeof day === "object").map(day => '<p><b>Day ' + escapeHtml(day.day) + '</b>: ' + escapeHtml(day.focus) + '<br>' + (Array.isArray(day.references) ? day.references.map(escapeHtml).join(' · ') : '') + '</p>').join('') + '</div>';
     if (payload.reflection) {
       extra += '<div class="reflection"><strong>Carry this with you</strong><p>' + escapeHtml(payload.reflection) + '</p></div>';
@@ -424,14 +461,263 @@ function renderMessages() {
       extra += '<div class="note">' + escapeHtml(payload.note) + '</div>';
     }
 
+    const isSpeaking = speechMessageIndex === messageIndex;
+    const listenLabel = isSpeaking
+      ? (speechMode === "loading" ? "Preparing audio…" : speechMode === "paused" ? "Resume" : "Pause")
+      : "🔊 Read aloud";
     return '<div class="message-row"><article class="message"><div class="message-label">Versiah</div>' +
+      '<div class="message-actions">' +
+      '<button type="button" class="ghost-btn" data-speech-action="toggle" data-speech-index="' + messageIndex + '"' +
+      ' aria-label="' + (isSpeaking ? escapeHtml(listenLabel) : 'Read this Versiah response aloud') + '"' +
+      (isSpeaking && speechMode !== "loading" ? ' aria-pressed="' + String(speechMode !== "paused") + '"' : '') +
+      (isSpeaking && speechMode === "loading" ? ' disabled' : '') + '>' + escapeHtml(listenLabel) + '</button>' +
+      (isSpeaking ? '<button type="button" class="ghost-btn" data-speech-action="stop" aria-label="Stop reading">Stop</button>' : '') +
+      '</div>' +
       '<div class="message-text">' + escapeHtml(payload.answer || item.text || "") + '</div>' +
       (extra ? '<div class="assistant-grid">' + extra + '</div>' : '') +
+      researchHtml +
       (scriptureHtml ? '<div class="scriptures">' + scriptureHtml + '</div>' : '') +
       '</article></div>';
   }).join("");
 
   window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+}
+
+function buildSpeechText(item) {
+  if (!item || item.role !== "assistant") return "";
+  const payload = item.data && typeof item.data === "object" ? item.data : {};
+  const parts = [];
+  const add = value => {
+    if (typeof value === "string" && value.trim()) parts.push(value.trim());
+  };
+
+  add(payload.answer || item.text);
+  if (payload.reflection) add("Carry this with you. " + payload.reflection);
+  if (payload.prayer) add("A prayer you may pray. " + payload.prayer);
+  if (payload.note) add(payload.note);
+
+  if (Array.isArray(payload.plan) && payload.plan.length) {
+    add("Study plan. " + payload.plan.filter(day => day && typeof day === "object")
+      .map(day => "Day " + (day.day || "") + ". " + (day.focus || "") + ". " +
+        (Array.isArray(day.references) ? day.references.join(", ") : ""))
+      .join(". "));
+  }
+
+  if (Array.isArray(payload.scriptures)) {
+    payload.scriptures.filter(s => s && typeof s === "object").forEach(function(scripture) {
+      const verses = Array.isArray(scripture.verses)
+        ? scripture.verses.filter(v => v && typeof v === "object").map(v => v.text || "").filter(Boolean).join(" ")
+        : scripture.text || "";
+      add((scripture.reference ? scripture.reference + ". " : "") + verses);
+    });
+  }
+  return parts.join("\n\n");
+}
+
+function splitSpeechText(text, maxLength = 220) {
+  const words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const chunks = [];
+  let current = "";
+  words.forEach(function(word) {
+    if (word.length > maxLength) {
+      if (current) chunks.push(current);
+      current = "";
+      for (let offset = 0; offset < word.length; offset += maxLength) {
+        chunks.push(word.slice(offset, offset + maxLength));
+      }
+      return;
+    }
+    const next = current ? current + " " + word : word;
+    if (next.length > maxLength && current) {
+      chunks.push(current);
+      current = word;
+    } else {
+      current = next;
+    }
+  });
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+function setSpeechStatus(message) {
+  if (speechStatus) speechStatus.textContent = message || "";
+}
+
+function stopSpeech(silent) {
+  speechRunId += 1;
+  try {
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+  } catch {}
+  if (activeAudio) {
+    try { activeAudio.pause(); activeAudio.src = ""; } catch {}
+  }
+  if (activeAudioUrl && typeof URL !== "undefined" && URL.revokeObjectURL) {
+    try { URL.revokeObjectURL(activeAudioUrl); } catch {}
+  }
+  activeAudio = null;
+  activeAudioUrl = null;
+  speechChunks = [];
+  speechChunkIndex = 0;
+  speechUtterance = null;
+  speechVoice = null;
+  speechMessageIndex = -1;
+  speechMode = "idle";
+  if (!silent) setSpeechStatus("Reading stopped.");
+  renderMessages();
+}
+
+function finishSpeech(runId, message) {
+  if (runId !== speechRunId) return;
+  if (activeAudio) {
+    try { activeAudio.pause(); activeAudio.src = ""; } catch {}
+  }
+  if (activeAudioUrl && typeof URL !== "undefined" && URL.revokeObjectURL) {
+    try { URL.revokeObjectURL(activeAudioUrl); } catch {}
+  }
+  activeAudio = null;
+  activeAudioUrl = null;
+  speechChunks = [];
+  speechChunkIndex = 0;
+  speechUtterance = null;
+  speechVoice = null;
+  speechMessageIndex = -1;
+  speechMode = "idle";
+  setSpeechStatus(message || "Finished reading.");
+  renderMessages();
+}
+
+function speakNextChunk(runId) {
+  if (runId !== speechRunId || speechMode !== "native") return;
+  if (speechChunkIndex >= speechChunks.length) {
+    finishSpeech(runId, "Finished reading.");
+    return;
+  }
+  const Utterance = typeof SpeechSynthesisUtterance === "function" ? SpeechSynthesisUtterance : null;
+  if (!Utterance) {
+    finishSpeech(runId, "Your browser does not support built-in reading aloud.");
+    return;
+  }
+
+  const utterance = new Utterance(speechChunks[speechChunkIndex]);
+  utterance.lang = SPEECH_LOCALES[state.messages[speechMessageIndex]?.language || state.language] || "en-NG";
+  utterance.rate = 0.95;
+  if (speechVoice) utterance.voice = speechVoice;
+  utterance.onend = function() {
+    if (runId !== speechRunId) return;
+    speechChunkIndex += 1;
+    speakNextChunk(runId);
+  };
+  utterance.onerror = function() {
+    if (runId !== speechRunId) return;
+    finishSpeech(runId, "Your phone stopped reading this response. Please try again.");
+  };
+  speechUtterance = utterance;
+  window.speechSynthesis.speak(utterance);
+}
+
+async function startRemoteSpeech(text, language, runId) {
+  let voiceText = text;
+  if (voiceText.length > 2400) {
+    const cutoff = voiceText.lastIndexOf(" ", 2400);
+    voiceText = voiceText.slice(0, cutoff > 0 ? cutoff : 2400);
+    setSpeechStatus("Reading the opening part of this long response.");
+  } else {
+    setSpeechStatus("Preparing the voice…");
+  }
+
+  const response = await fetch("/api/text-to-speech", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: voiceText, lang: language }),
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(function(){ return {}; });
+    throw new Error(result.error || "The voice service is unavailable.");
+  }
+  const audioBlob = await response.blob();
+  if (runId !== speechRunId) return;
+  activeAudioUrl = URL.createObjectURL(audioBlob);
+  activeAudio = new Audio(activeAudioUrl);
+  activeAudio.onended = function() { finishSpeech(runId, "Finished reading."); };
+  activeAudio.onerror = function() { finishSpeech(runId, "The audio could not be played on this device."); };
+  speechMode = "remote";
+  renderMessages();
+  await activeAudio.play();
+}
+
+async function toggleSpeech(messageIndex) {
+  if (!Number.isInteger(messageIndex) || !state.messages[messageIndex] || state.messages[messageIndex].role !== "assistant") return;
+
+  if (speechMessageIndex === messageIndex) {
+    if (speechMode === "loading") return;
+    if (speechMode === "paused") {
+      try {
+        if (activeAudio) await activeAudio.play();
+        else if (window.speechSynthesis) window.speechSynthesis.resume();
+        speechMode = activeAudio ? "remote" : "native";
+        setSpeechStatus("Reading…");
+        renderMessages();
+      } catch {
+        finishSpeech(speechRunId, "Playback could not resume. Please tap Read aloud again.");
+      }
+      return;
+    }
+    if (speechMode === "remote" && activeAudio) activeAudio.pause();
+    else if (speechMode === "native" && window.speechSynthesis) window.speechSynthesis.pause();
+    speechMode = "paused";
+    setSpeechStatus("Reading paused.");
+    renderMessages();
+    return;
+  }
+
+  if (speechMessageIndex !== -1) stopSpeech(true);
+  else {
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch {}
+  }
+
+  speechMessageIndex = messageIndex;
+  speechMode = "loading";
+  const runId = ++speechRunId;
+  renderMessages();
+  setSpeechStatus("Preparing to read this response…");
+
+  const item = state.messages[messageIndex];
+  const text = buildSpeechText(item);
+  if (!text) {
+    finishSpeech(runId, "There is no response text to read yet.");
+    return;
+  }
+
+  const language = item.language || state.language || "en";
+  const languageBase = language.toLowerCase().split("-")[0];
+  const hasSpeechSynthesis = !!(window.speechSynthesis && typeof SpeechSynthesisUtterance === "function");
+
+  // ElevenLabs is the preferred voice provider. Use the phone's built-in
+  // speech engine only if the API request or audio playback fails.
+  try {
+    await startRemoteSpeech(text, languageBase, runId);
+    return;
+  } catch (remoteError) {
+    if (runId !== speechRunId) return;
+    if (!hasSpeechSynthesis) {
+      finishSpeech(runId, "ElevenLabs could not read this response and this browser has no built-in voice fallback. " +
+        (remoteError && remoteError.message ? remoteError.message : ""));
+      return;
+    }
+
+    let voices = [];
+    try { voices = window.speechSynthesis.getVoices() || []; } catch {}
+    const matchingVoice = voices.find(function(voice) {
+      return String(voice.lang || "").toLowerCase().split("-")[0] === languageBase;
+    });
+    speechChunks = splitSpeechText(text);
+    speechChunkIndex = 0;
+    speechVoice = matchingVoice || null;
+    speechMode = "native";
+    setSpeechStatus("ElevenLabs unavailable. Switching to your phone's voice…");
+    renderMessages();
+    speakNextChunk(runId);
+  }
 }
 
 function setActiveButtons() {
@@ -518,6 +804,7 @@ async function sendMessage() {
     state.messages.push({
       role: "assistant",
       text: data.answer || "",
+      language: state.language,
       data: data,
     });
     saveState();
@@ -541,6 +828,7 @@ async function sendMessage() {
 function newConversation() {
   if (state.busy) return;
   if (state.messages.length && !confirm("Start a new Versiah conversation?")) return;
+  if (speechMessageIndex !== -1) stopSpeech(true);
   state.messages = [];
   saveState();
   setError("");
@@ -548,6 +836,19 @@ function newConversation() {
   input.value = "";
   updateCount();
 }
+
+conversation.addEventListener("click", function(event) {
+  const target = event.target;
+  const button = target && typeof target.closest === "function" ? target.closest("[data-speech-action]") : null;
+  if (!button) return;
+  const action = button.getAttribute("data-speech-action");
+  if (action === "toggle") {
+    const messageIndex = Number(button.getAttribute("data-speech-index"));
+    toggleSpeech(messageIndex);
+  } else if (action === "stop") {
+    stopSpeech(false);
+  }
+});
 
 document.querySelectorAll("[data-mode]").forEach(function(btn){
   btn.addEventListener("click", function(){
