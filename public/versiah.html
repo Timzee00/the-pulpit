@@ -494,7 +494,7 @@ function buildSpeechText(item) {
 }
 
 function splitSpeechText(text, maxLength = 220) {
-  const words = String(text || "").replace(/\\s+/g, " ").trim().split(" ").filter(Boolean);
+  const words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   const chunks = [];
   let current = "";
   words.forEach(function(word) {
