@@ -5,3 +5,27 @@ test('clearing cannot race an active reply',async()=>{const page=ui();let finish
 test('saved malformed passage data does not crash startup; saving off erases saved history',()=>{const page=ui({pulpit_versiah_settings_v1:JSON.stringify({remember:true}),pulpit_versiah_conversation_v1:JSON.stringify([{role:'assistant',text:'Hello',data:{scriptures:[null,{reference:'John',verses:[null]}],plan:[null]}}])});assert.equal(page.eval('state.messages.length'),1);page.eval('state.remember=false;saveState()');assert.equal(page.store.has('pulpit_versiah_conversation_v1'),false);});
 test('message text is escaped before insertion',()=>{const page=ui();page.eval('state.messages=[{role:"user",text:"<script>bad</script>"}];renderMessages()');assert.ok(page.el('conversation').innerHTML.includes('&lt;script&gt;'));assert.ok(!page.el('conversation').innerHTML.includes('<script>'));});
 test('widget links to the whole site and refuses executable URL schemes',()=>{const code=fs.readFileSync('public/versiah-widget.js','utf8');for(const override of [null,'javascript:alert(1)']){const root={innerHTML:''};const target={attachShadow:()=>root};const script={src:'https://pulpit.test/versiah-widget.js',getAttribute:n=>n==='data-target'?'#feature':n==='data-url'?override:null};const ctx={document:{currentScript:script,querySelector:()=>target},URL};vm.createContext(ctx);vm.runInContext(code,ctx);if(override)assert.equal(root.innerHTML,'');else{assert.match(root.innerHTML,/https:\/\/pulpit.test\/\?source=featured/);assert.match(root.innerHTML,/Explore The Pulpit/);}}});
+
+test('Versiah assistant replies expose read-aloud controls',()=>{
+  const page=ui();
+  page.eval('state.messages=[{role:"assistant",text:"A grounded answer.",language:"en",data:{answer:"A grounded answer."}}];renderMessages()');
+  assert.match(page.el('conversation').innerHTML,/data-speech-action="toggle"/);
+  assert.match(page.el('conversation').innerHTML,/Read aloud/);
+});
+
+test('Versiah speech text includes the answer, reflection, prayer and retrieved verses',()=>{
+  const page=ui();
+  const spoken=page.eval('buildSpeechText({role:"assistant",text:"Answer",language:"en",data:{answer:"Answer",reflection:"Reflect on grace.",prayer:"Lord, help me.",scriptures:[{reference:"John 3:16",verses:[{text:"For God so loved the world."}]}]}})');
+  assert.match(spoken,/Answer/);
+  assert.match(spoken,/Reflect on grace/);
+  assert.match(spoken,/Lord, help me/);
+  assert.match(spoken,/John 3:16/);
+  assert.match(spoken,/For God so loved the world/);
+});
+
+test('Versiah speech chunking normalizes line breaks and keeps all words',()=>{
+  const page=ui();
+  const chunks=page.eval('splitSpeechText("alpha\\n\\nbeta gamma",10)');
+  assert.equal(chunks.join(" "), "alpha beta gamma");
+  assert.ok(chunks.every(chunk=>chunk.length<=10));
+});
