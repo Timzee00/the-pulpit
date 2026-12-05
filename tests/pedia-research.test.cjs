@@ -59,8 +59,8 @@ test("Pulpitpedia discovery mixes scholarly metadata and archival reference inde
     throw new Error("Unexpected source host: "+address);
   };
 
-  const sources=await discoverSources("early church history",5,1000);
-  assert.equal(sources.length,5);
+  const sources=await discoverSources("early church history",10,1000);
+  assert.ok(sources.length >= 5);
   assert.equal(sources[0].type,"Scholarly work metadata");
   assert.equal(sources[0].year,2022);
   assert.match(sources[0].description,/Early Christian history/);
@@ -68,6 +68,7 @@ test("Pulpitpedia discovery mixes scholarly metadata and archival reference inde
   assert.ok(sources.some(s=>s.type==="Library / archival record"));
   assert.ok(sources.some(s=>s.type==="Digital library record"));
   assert.ok(sources.some(s=>s.publisher==="Wikimedia / Wikipedia"));
+  assert.ok(sources.some(s=>s.type==="Curated Pulpitpedia entry"));
   assert.ok(requests.some(url=>url.startsWith("https://api.openalex.org/works")));
   assert.ok(requests.some(url=>url.startsWith("https://api.crossref.org/works")));
 });
