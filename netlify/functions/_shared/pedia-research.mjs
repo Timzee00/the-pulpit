@@ -250,7 +250,7 @@ async function synthesize(query, sources) {
   }
   if (!parsed || typeof parsed.summary !== "string") return null;
   const citations = Array.isArray(parsed.sourceCitations) ? parsed.sourceCitations : [];
-  if (!citations.every(id => Number.isInteger(id) && id >= 1 && id <= sources.length)) return null;
+  if (!citations.length || !citations.every(id => Number.isInteger(id) && id >= 1 && id <= sources.length)) return null;
   return {
     summary: cleanText(parsed.summary, 2200),
     distinctions: Array.isArray(parsed.distinctions) ? parsed.distinctions.filter(item => typeof item === "string").slice(0, 8).map(item => cleanText(item, 500)) : [],
