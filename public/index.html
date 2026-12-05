@@ -780,6 +780,13 @@ function init() {
   renderHistoryList();
   updateLangButtons();
   initSpeech();
+
+  // Curated Pulpitpedia entries can be opened directly from Versiah research cards.
+  const pediaEntryId = new URLSearchParams(window.location.search).get('pedia');
+  if (pediaEntryId && PULPITPEDIA.some(item => item.id === pediaEntryId)) {
+    showMode('pedia');
+    openPediaEntry(pediaEntryId);
+  }
 }
 
 // ============================================================
