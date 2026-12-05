@@ -37,3 +37,16 @@ test('Versiah attempts ElevenLabs before falling back to device speech',()=>{
   const fallback=source.indexOf('ElevenLabs unavailable. Switching to your phone');
   assert.ok(remote >= 0 && fallback > remote);
 });
+
+test('Versiah displays Pulpitpedia sources separately from Scripture passages',()=>{
+  const page=ui();
+  page.eval('state.messages=[{role:"assistant",text:"Historical context.",language:"en",data:{answer:"Historical context.",researchStatus:"sources_found",researchSources:[{title:"Athens in the Roman period",description:"A scholarly source description.",publisher:"History Journal",authors:"A. Researcher",year:2018,type:"Scholarly work metadata",url:"https://example.org/athens"}],scriptures:[{reference:"Acts 17:22",verses:[{verse:22,text:"Verified text."}]}]}}];renderMessages()');
+  const html=page.el('conversation').innerHTML;
+  assert.match(html,/Pulpitpedia research context/);
+  assert.match(html,/Athens in the Roman period/);
+  assert.match(html,/History Journal/);
+  assert.match(html,/2018/);
+  assert.match(html,/https:\\/\\/example\\.org\\/athens/);
+  assert.match(html,/not Bible passages/);
+  assert.match(html,/Acts 17:22/);
+});
