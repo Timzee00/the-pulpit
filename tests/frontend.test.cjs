@@ -46,7 +46,7 @@ test('Versiah displays Pulpitpedia sources separately from Scripture passages',(
   assert.match(html,/Athens in the Roman period/);
   assert.match(html,/History Journal/);
   assert.match(html,/2018/);
-  assert.match(html,/https:\\/\\/example\\.org\\/athens/);
+  assert.match(html,/https:\/\/example\.org\/athens/);
   assert.match(html,/not Bible passages/);
   assert.match(html,/Acts 17:22/);
 });
