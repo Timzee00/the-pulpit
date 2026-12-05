@@ -1,9 +1,14 @@
 const {test,afterEach}=require("node:test");
 const assert=require("node:assert/strict");
-const {discoverSources}=require("../netlify/functions/_shared/pedia-research.mjs");
+const {discoverSources,synthesize}=require("../netlify/functions/_shared/pedia-research.mjs");
 const originalFetch=global.fetch;
+const originalEnv={...process.env};
 
-afterEach(()=>{global.fetch=originalFetch;});
+afterEach(()=>{
+  global.fetch=originalFetch;
+  for(const key of Object.keys(process.env)) if(!(key in originalEnv)) delete process.env[key];
+  Object.assign(process.env,originalEnv);
+});
 
 test("Pulpitpedia discovery mixes scholarly metadata and archival reference indexes",async()=>{
   const requests=[];
@@ -65,4 +70,63 @@ test("Pulpitpedia discovery mixes scholarly metadata and archival reference inde
   assert.ok(sources.some(s=>s.publisher==="Wikimedia / Wikipedia"));
   assert.ok(requests.some(url=>url.startsWith("https://api.openalex.org/works")));
   assert.ok(requests.some(url=>url.startsWith("https://api.crossref.org/works")));
+});
+
+test("Pulpitpedia prefers Groq synthesis when configured",async()=>{
+  process.env.GROQ_API_KEY="groq-test";
+  process.env.OPENROUTER_API_KEY="router-test";
+  process.env.PULPITPEDIA_GROQ_MODEL="openai/gpt-oss-120b";
+  let calls=0;
+  global.fetch=async(url,options)=>{
+    calls++;
+    assert.equal(String(url),"https://api.groq.com/openai/v1/chat/completions");
+    assert.equal(options.headers.Authorization,"Bearer groq-test");
+    return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({
+      summary:"A source-supported summary.",
+      distinctions:[],
+      caution:"Check the original publication.",
+      sourceCitations:[1]
+    })}}]}));
+  };
+  const answer=await synthesize("Early church history",[{
+    title:"A scholarly work",
+    publisher:"History Journal",
+    type:"Scholarly work metadata",
+    url:"https://openalex.org/W1",
+    description:"Abstract about early church history."
+  }]);
+  assert.equal(calls,1);
+  assert.equal(answer.model,"Groq/openai/gpt-oss-120b");
+  assert.deepEqual(answer.sourceCitations,[1]);
+});
+
+test("Pulpitpedia falls back to OpenRouter when Groq synthesis fails",async()=>{
+  process.env.GROQ_API_KEY="groq-test";
+  process.env.OPENROUTER_API_KEY="router-test";
+  process.env.PULPITPEDIA_RESEARCH_MODEL="openrouter/free";
+  const calls=[];
+  global.fetch=async(url,options)=>{
+    calls.push(String(url));
+    if(String(url).includes("groq.com")) return new Response("unavailable",{status:503});
+    assert.equal(options.headers.Authorization,"Bearer router-test");
+    return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({
+      summary:"A fallback source-supported summary.",
+      distinctions:[],
+      caution:"Check the original publication.",
+      sourceCitations:[1]
+    })}}]}));
+  };
+  const answer=await synthesize("Early church history",[{
+    title:"A scholarly work",
+    publisher:"History Journal",
+    type:"Scholarly work metadata",
+    url:"https://openalex.org/W1",
+    description:"Abstract about early church history."
+  }]);
+  assert.deepEqual(calls,[
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://openrouter.ai/api/v1/chat/completions"
+  ]);
+  assert.equal(answer.model,"OpenRouter/openrouter/free");
+  assert.deepEqual(answer.sourceCitations,[1]);
 });
