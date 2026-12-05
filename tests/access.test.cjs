@@ -16,6 +16,14 @@ test('managed Turnstile appears only when Cloudflare requires visitor interactio
   assert.doesNotMatch(code,/<dialog|showModal\(/);
 });
 
+test('verification panel stays within the visible bottom area and adapts for phones',()=>{
+  const code=fs.readFileSync('public/access.js','utf8');
+  assert.match(code,/bottom:calc\(16px \+ env\(safe-area-inset-bottom\)\)/);
+  assert.match(code,/size:window\.matchMedia\('\(max-width: 420px\)'\)\.matches\?'compact':'normal'/);
+  assert.match(code,/heading\.textContent='Security check'/);
+  assert.doesNotMatch(code,/position:fixed;top:16px/);
+});
+
 test('verification session is refreshed by the server status endpoint, not a page-local timer',()=>{
   const code=fs.readFileSync('public/access.js','utf8');
   assert.match(code,/originalFetch\('\/api\/session',\s*\{\s*method:'GET'/);
