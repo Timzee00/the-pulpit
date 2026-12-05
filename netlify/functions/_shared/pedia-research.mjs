@@ -195,18 +195,32 @@ async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS
   ]);
   const groups = settled.map(result => result.status === "fulfilled" ? result.value : []);
   const seen = new Set();
-  // Lead with scholarly metadata and primary archival collections. Wikipedia
-  // remains a discovery aid, never the sole basis for a historical conclusion.
-  return groups.flat()
-    .filter(source => /^https?:\/\//i.test(source.url || "") && !seen.has(source.url) && seen.add(source.url))
-    .slice(0, Math.max(1, Math.min(Number(limit) || 10, 10)));
+  const selected = [];
+  const caps = [3, 3, 2, 1, 1];
+  const max = Math.max(1, Math.min(Number(limit) || 10, 10));
+  // Interleave different catalogues instead of letting one large index crowd
+  // out every other source. Scholarly metadata leads; archives and encyclopedic
+  // material provide separate discovery paths, not interchangeable authority.
+  let round = 0;
+  while (selected.length < max && groups.some((group, index) => group[round] && round < caps[index])) {
+    for (let index = 0; index < groups.length && selected.length < max; index++) {
+      const source = groups[index][round];
+      if (!source || round >= caps[index]) continue;
+      const url = String(source.url || "");
+      if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+      seen.add(url);
+      selected.push(source);
+    }
+    round++;
+  }
+  return selected;
 }
 
 async function synthesize(query, sources) {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key || !sources.length) return null;
   const evidence = sources.map((s, i) => `[${i + 1}] ${s.title}\nPublisher: ${s.publisher}\nType: ${s.type}\nAuthors: ${s.authors || "Not listed"}\nYear: ${s.year || "Not listed"}\nURL: ${s.url}\nRetrieved description/abstract: ${s.description}`).join("\n\n");
-  const prompt = `You are the evidence editor for The Pulpit, a Christian research application.\n\nTopic: ${query}\n\nUse ONLY the supplied source descriptions. Do not invent facts, citations, dates, quotations, or biblical claims. Distinguish canonical Scripture from later Jewish/Christian literature, historical scholarship, folklore, medieval tradition, occult literature, and modern speculation. If the supplied evidence is insufficient, say so. Never call a later work a biblical book. Return strict JSON with keys: summary (string), distinctions (array of strings), caution (string), sourceCitations (array of numeric source IDs from the supplied list). Keep the summary concise and factual. Never add an ID that is not in the supplied list.\n\nSOURCES:\n${evidence}`;
+  const prompt = `You are the evidence editor for The Pulpit, a Christian research application.\n\nTopic: ${query}\n\nUse ONLY the supplied source descriptions and abstracts. Do not invent facts, citations, dates, quotations, or biblical claims. Distinguish canonical Scripture from later Jewish/Christian literature, historical scholarship, folklore, medieval tradition, occult literature, and modern speculation. If the supplied evidence is insufficient, say so. Never call a later work a biblical book. Treat catalogue metadata as a discovery lead, not as proof that a work is peer reviewed or that the full text supports a claim. Distinguish publication date from the date of the historical event discussed. Return strict JSON with keys: summary (string), distinctions (array of strings), caution (string), sourceCitations (array of numeric source IDs from the supplied list). Every substantive historical claim in the summary must be supported by at least one source ID. Keep the summary concise and factual. Never add an ID that is not in the supplied list.\n\nSOURCES:\n${evidence}`;
 
   const res = await fetch(OPENROUTER_URL, {
     method: "POST",
@@ -226,13 +240,23 @@ async function synthesize(query, sources) {
   try { data = JSON.parse(text); } catch { throw new Error("Research provider returned invalid JSON."); }
   const content = data?.choices?.[0]?.message?.content;
   if (!content) return null;
+  let parsed;
   try {
-    return JSON.parse(content);
+    parsed = JSON.parse(content);
   } catch {
     const match = String(content).match(/\{[\s\S]*\}/);
     if (!match) return null;
-    try { return JSON.parse(match[0]); } catch { return null; }
+    try { parsed = JSON.parse(match[0]); } catch { return null; }
   }
+  if (!parsed || typeof parsed.summary !== "string") return null;
+  const citations = Array.isArray(parsed.sourceCitations) ? parsed.sourceCitations : [];
+  if (!citations.every(id => Number.isInteger(id) && id >= 1 && id <= sources.length)) return null;
+  return {
+    summary: cleanText(parsed.summary, 2200),
+    distinctions: Array.isArray(parsed.distinctions) ? parsed.distinctions.filter(item => typeof item === "string").slice(0, 8).map(item => cleanText(item, 500)) : [],
+    caution: cleanText(parsed.caution, 700),
+    sourceCitations: [...new Set(citations)],
+  };
 }
 
 const run = async (event) => {
