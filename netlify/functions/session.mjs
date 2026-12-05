@@ -42,7 +42,10 @@ export default async function(req,context) {
     })
    }
   );
-  if(!verified.success || verified.hostname!==access.site().hostname || verified.action!=='pulpit_access') {
+  const requestOrigin=event.headers?.origin||'';
+  let expectedHostname='';
+  try{expectedHostname=new URL(requestOrigin).hostname;}catch{}
+  if(!verified.success || !expectedHostname || !access.originAllowed(requestOrigin) || verified.hostname!==expectedHostname || verified.action!=='pulpit_access') {
    return access.web(access.reply(403,{error:'Verification expired or failed. Please try again.'}));
   }
   const expiresAt=Date.now()+access.SESSION_TTL_MS;
