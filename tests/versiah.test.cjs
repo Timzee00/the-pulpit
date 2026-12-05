@@ -116,3 +116,25 @@ test('historical context questions retrieve Pulpitpedia sources and cite them se
   assert.ok(requests.some(url => url.startsWith('https://api.openalex.org/works')));
   assert.ok(requests.some(url => url.startsWith('https://api.crossref.org/works')));
 });
+
+test('guest verification session remains valid for twelve hours without IP pinning',()=>{
+  const e=event({message:'Check session'});
+  const info=access.sessionInfo(e);
+  assert.equal(info.version,2);
+  assert.ok(info.expiresAt>Date.now()+11*60*60*1000);
+  assert.equal(access.validSession({...e,trustedIp:'203.0.113.19'}),true);
+});
+
+test('GET /api/session reports a valid cookie without calling Turnstile again',async()=>{
+  const {default:fn}=await import('../netlify/functions/session.mjs');
+  const e=event({},'GET');
+  global.fetch=()=>{throw Error('Session status must not call an upstream service');};
+  const response=await fn(new Request('https://pulpit.test/api/session',{
+    method:'GET',
+    headers:e.headers
+  }),{ip:e.trustedIp});
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.valid,true);
+  assert.ok(body.expiresAt>Date.now()+11*60*60*1000);
+});
