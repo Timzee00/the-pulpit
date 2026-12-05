@@ -409,6 +409,8 @@ async function run(event) {
         description: cleanText(source.description, 500),
         type: cleanText(source.type, 80),
         publisher: cleanText(source.publisher, 120),
+        authors: cleanText(source.authors, 180),
+        year: Number.isInteger(source.year) ? source.year : null,
         url: /^https?:\/\//i.test(source.url || "") ? source.url : "",
       })),
       researchStatus: usePulpitpedia
