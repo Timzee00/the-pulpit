@@ -1,3 +1,4 @@
+import { PULPITPEDIA } from './pedia-library.mjs';
 import { protect } from './access.mjs';
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
@@ -183,6 +184,69 @@ async function crossrefSearch(q, timeoutMs = REQUEST_TIMEOUT_MS) {
   }).filter(work => /^https?:\/\//i.test(work.url || ""));
 }
 
+function searchCuratedLibrary(query, limit = 3) {
+  const stopWords = new Set([
+    "a","an","and","are","as","at","be","can","could","did","do","does","for",
+    "from","how","i","in","is","it","me","of","on","or","the","their","them",
+    "this","to","was","were","what","when","where","which","who","why","with",
+    "would","tell","explain","please","about","like","should","has","have"
+  ]);
+  const normalize = value => String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const terms = [...new Set(normalize(query).split(/[^a-z0-9]+/).filter(term => term.length > 1 && !stopWords.has(term)))];
+  if (!terms.length) return [];
+
+  const matches = PULPITPEDIA.map(item => {
+    const title = normalize(item.title);
+    const category = normalize(item.cat);
+    const status = normalize(item.status);
+    const summary = normalize(item.summary);
+    const body = normalize(item.body);
+    const refs = normalize(Array.isArray(item.refs) ? item.refs.join(" ") : "");
+    let score = 0;
+    let matched = 0;
+
+    for (const term of terms) {
+      let termScore = 0;
+      if (title.includes(term)) termScore = 6;
+      else if (category.includes(term) || status.includes(term)) termScore = 3;
+      else if (summary.includes(term)) termScore = 2;
+      else if (body.includes(term) || refs.includes(term)) termScore = 1;
+      if (termScore) {
+        score += termScore;
+        matched++;
+      }
+    }
+    if (!score) return null;
+    const sourceNames = Array.isArray(item.sources)
+      ? item.sources.map(source => source && source[0]).filter(Boolean).join("; ")
+      : "";
+    return {
+      score,
+      matched,
+      title: item.title,
+      description: [
+        "Editorial status: " + (item.status || "Curated reference"),
+        item.summary || "",
+        item.body || "",
+        Array.isArray(item.refs) && item.refs.length ? "Reference texts: " + item.refs.join("; ") : "",
+        sourceNames ? "Listed references: " + sourceNames : "",
+      ].filter(Boolean).join("\n\n"),
+      type: "Curated Pulpitpedia entry",
+      publisher: "The Pulpit — Pulpitpedia",
+      authors: "",
+      year: null,
+      url: "https://the-pulpit.netlify.app/?pedia=" + encodeURIComponent(item.id),
+      entryId: item.id,
+    };
+  }).filter(Boolean);
+
+  matches.sort((a,b) => b.score - a.score || b.matched - a.matched || a.title.localeCompare(b.title));
+  return matches.slice(0, Math.max(1, Math.min(Number(limit) || 3, 3))).map(({score,matched,...source}) => source);
+}
+
 async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS) {
   const q = cleanText(query, 160);
   if (!q) return [];
@@ -194,16 +258,18 @@ async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS
     wikipediaSearch(q, timeoutMs),
   ]);
   const groups = settled.map(result => result.status === "fulfilled" ? result.value : []);
+  const max = Math.max(1, Math.min(Number(limit) || 10, 10));
+  const curated = searchCuratedLibrary(q, Math.min(3, max));
+  const remoteLimit = curated.length ? Math.max(2, max - curated.length) : max;
   const seen = new Set();
   const selected = [];
   const caps = [3, 3, 2, 1, 1];
-  const max = Math.max(1, Math.min(Number(limit) || 10, 10));
   // Interleave different catalogues instead of letting one large index crowd
   // out every other source. Scholarly metadata leads; archives and encyclopedic
   // material provide separate discovery paths, not interchangeable authority.
   let round = 0;
-  while (selected.length < max && groups.some((group, index) => group[round] && round < caps[index])) {
-    for (let index = 0; index < groups.length && selected.length < max; index++) {
+  while (selected.length < remoteLimit && groups.some((group, index) => group[round] && round < caps[index])) {
+    for (let index = 0; index < groups.length && selected.length < remoteLimit; index++) {
       const source = groups[index][round];
       if (!source || round >= caps[index]) continue;
       const url = String(source.url || "");
@@ -212,6 +278,12 @@ async function discoverSources(query, limit = 10, timeoutMs = REQUEST_TIMEOUT_MS
       selected.push(source);
     }
     round++;
+  }
+  for (const source of curated) {
+    if (selected.length >= max) break;
+    if (source.url && seen.has(source.url)) continue;
+    if (source.url) seen.add(source.url);
+    selected.push(source);
   }
   return selected;
 }
