@@ -1397,8 +1397,9 @@ async function getTranslation(sermonId, lang, sermon) {
     throw new Error('No sermon in translation response');
 
   } catch (err) {
-    log('Translation failed, falling back to English', { error: err.message });
-    return sermon; // Graceful fallback to English
+    log('Translation failed; keeping the original English sermon visible', { error: err.message });
+    showTranslateStatus('Translation could not be completed. The original English sermon is still shown; please retry.');
+    return null;
   } finally {
     hideTranslatingOverlay();
   }
@@ -1406,7 +1407,7 @@ async function getTranslation(sermonId, lang, sermon) {
 
 async function translateAndRender() {
   const translated = await getTranslation(activeSermonId, currentLang, currentSermon);
-  renderSermon(translated, currentTimeMins, null, currentLang);
+  renderSermon(translated || currentSermon, currentTimeMins, null, translated ? currentLang : 'en');
 }
 
 function showTranslatingOverlay(lang) {
@@ -1477,7 +1478,7 @@ async function generateSermon() {
     // Render in current language
     if (currentLang !== 'en') {
       const translated = await getTranslation(activeSermonId, currentLang, currentSermon);
-      renderSermon(translated, currentTimeMins, data.model, currentLang);
+      renderSermon(translated || currentSermon, currentTimeMins, data.model, translated ? currentLang : 'en');
     } else {
       renderSermon(currentSermon, currentTimeMins, data.model, 'en');
     }
