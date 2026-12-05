@@ -18,7 +18,24 @@ test('study plans use only verified evidence and consecutive days',async()=>{moc
 test('modern Netlify Request/Response entry point is executable',async()=>{mock();const {default:fn}=await import('../netlify/functions/versiah.mjs');const e=event({message:'Explain John'});const r=await fn(new Request('https://pulpit.test/api/versiah',{method:'POST',headers:e.headers,body:e.body}),{ip:e.trustedIp});assert.ok(r instanceof Response);assert.equal(r.status,200);});
 test('shared quota denial and Redis outage fail closed',async()=>{for(const outage of [false,true]){global.fetch=async()=>{if(outage)throw Error('outage');return new Response(JSON.stringify({result:0}));};const r=await handler(event({message:'Explain John'}));assert.equal(r.statusCode,outage?503:429);}});
 test('Origin, body format and tampered or differently-bound guest cookies are rejected',async()=>{const e=event({message:'Explain John'});assert.equal((await access.protect({...e,headers:{...e.headers,origin:'https://other.test'}})).statusCode,403);assert.equal((await access.protect({...e,headers:{...e.headers,'content-type':'text/plain'}})).statusCode,415);assert.equal(access.validSession({...e,trustedIp:'127.0.0.2'}),true);assert.equal(access.validSession({...e,headers:{...e.headers,cookie:e.headers.cookie+'x'}}),false);});
-test('session validates Turnstile hostname and action server-side',async()=>{const {default:fn}=await import('../netlify/functions/session.mjs');for(const ok of [true,false]){global.fetch=async(url)=>new Response(JSON.stringify(url.startsWith('https://redis.test')?{result:1}:{success:true,hostname:ok?'pulpit.test':'other.test',action:'pulpit_access'}));const e=event({token:'single-use'},'POST',false);const r=await fn(new Request('https://pulpit.test/api/session',{method:'POST',headers:e.headers,body:e.body}),{ip:e.trustedIp});assert.equal(r.status,ok?200:403);if(ok)assert.match(r.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Strict/);}});
+test('session validates Turnstile hostname against the exact allowed request origin',async()=>{
+ const {default:fn}=await import('../netlify/functions/session.mjs');
+ const cases=[
+  {origin:'https://pulpit.test',hostname:'pulpit.test',expected:200},
+  {origin:'https://deploy-preview-4--the-pulpit.netlify.app',hostname:'deploy-preview-4--the-pulpit.netlify.app',expected:200},
+  {origin:'https://deploy-preview-4--the-pulpit.netlify.app',hostname:'pulpit.test',expected:403},
+  {origin:'https://other.test',hostname:'other.test',expected:403}
+ ];
+ for(const item of cases){
+  global.fetch=async(url)=>new Response(JSON.stringify(
+   url.startsWith('https://redis.test')?{result:1}:{success:true,hostname:item.hostname,action:'pulpit_access'}
+  ));
+  const headers={'content-type':'application/json',origin:item.origin};
+  const r=await fn(new Request(item.origin+'/api/session',{method:'POST',headers,body:JSON.stringify({token:'single-use'})}),{ip:'127.0.0.1'});
+  assert.equal(r.status,item.expected,item.origin+' / '+item.hostname);
+  if(item.expected===200)assert.match(r.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Strict/);
+ }
+});
 test('health distinguishes incomplete configuration from live dependency verification',async()=>{const {run:health}=require('../netlify/functions/_shared/health.mjs');let r=await health({httpMethod:'GET'});assert.equal(r.statusCode,200);assert.equal(decode(r).liveProvidersVerified,false);delete process.env.SESSION_SIGNING_SECRET;r=await health({httpMethod:'GET'});assert.equal(r.statusCode,503);assert.ok(decode(r).missing.includes('SESSION_SIGNING_SECRET'));});
 test('all paid API entry points enforce verified access before upstream calls',async()=>{global.fetch=()=>{throw Error('No upstream allowed');};for(const [name,method,body] of [['generate-sermon','POST',{title:'Grace'}],['text-to-speech','POST',{text:'Grace',lang:'yo'}],['pedia-research','GET',null]]){const {default:fn}=await import(`../netlify/functions/${name}.mjs`);const request=new Request('https://pulpit.test/api/'+name+'?q=grace',{method,headers:{'content-type':'application/json'},...(method==='POST'?{body:JSON.stringify(body)}:{})});const r=await fn(request,{ip:'127.0.0.1'});assert.equal(r.status,401,name);}});
 test('optional copyrighted Bible lookup is disabled unless permissions confirmed',async()=>{global.fetch=()=>{throw Error('No upstream allowed');};const {default:fn}=await import('../netlify/functions/bible.mjs');const r=await fn(new Request('https://pulpit.test/api/bible?action=bibles'),{ip:'127.0.0.1'});assert.equal(r.status,200);const data=await r.json();assert.equal(data.disabled,true);assert.deepEqual(data.languages,{yo:[],ha:[],ig:[]});});
