@@ -646,34 +646,45 @@ function collectTranslatableFields(sermon) {
 // "not configured" (silent fallback) from "configured but broken"
 // (also falls back, but logs a warning).
 async function translateWithAzure(sermon, targetLangCode) {
-  const key    = process.env.AZURE_TRANSLATOR_KEY;
-  const region = process.env.AZURE_TRANSLATOR_REGION;
-  if (!key || !region) return null;
+  const key = process.env.AZURE_TRANSLATOR_KEY;
+  const region = String(process.env.AZURE_TRANSLATOR_REGION || "").trim();
+  if (!key) return null;
 
   const clone = JSON.parse(JSON.stringify(sermon));
   const items = collectTranslatableFields(clone);
   if (!items.length) return clone;
+
+  // A single-service global Translator resource uses the global endpoint
+  // and subscription key only. Sending "global" as a region header is
+  // incorrect; that header is reserved for regional/multi-service resources.
+  const headers = {
+    "Ocp-Apim-Subscription-Key": key,
+    "Content-Type": "application/json",
+  };
+  if (region && region.toLowerCase() !== "global") {
+    headers["Ocp-Apim-Subscription-Region"] = region;
+  }
 
   // Azure limits: 100 array elements / 50,000 chars per request. A sermon
   // fits comfortably in one batch, but chunk defensively just in case.
   const BATCH_SIZE = 90;
   for (let i = 0; i < items.length; i += BATCH_SIZE) {
     const batch = items.slice(i, i + BATCH_SIZE);
-    const ctrl  = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
     const url = `${AZURE_TRANSLATOR_ENDPOINT}/translate?api-version=3.0&from=en&to=${targetLangCode}`;
 
-    const res = await fetch(url, {
-      method: "POST",
-      signal: ctrl.signal,
-      headers: {
-        "Ocp-Apim-Subscription-Key":    key,
-        "Ocp-Apim-Subscription-Region": region,
-        "Content-Type":                 "application/json",
-      },
-      body: JSON.stringify(batch.map(b => ({ Text: b.text }))),
-    });
-    clearTimeout(timer);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        signal: ctrl.signal,
+        headers,
+        body: JSON.stringify(batch.map(b => ({ Text: b.text }))),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!res.ok) {
       const t = await res.text().catch(() => "");
@@ -681,9 +692,15 @@ async function translateWithAzure(sermon, targetLangCode) {
     }
 
     const data = await res.json();
+    if (!Array.isArray(data) || data.length !== batch.length) {
+      throw new Error("Azure Translator returned an incomplete translation batch.");
+    }
     data.forEach((entry, idx) => {
       const translated = entry?.translations?.[0]?.text;
-      if (translated) batch[idx].set(translated);
+      if (typeof translated !== "string" || !translated.trim()) {
+        throw new Error("Azure Translator returned an empty translation.");
+      }
+      batch[idx].set(translated);
     });
   }
 
