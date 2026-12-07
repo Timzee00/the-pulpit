@@ -37,15 +37,18 @@ const ALLOWED_ORIGIN      = process.env.ALLOWED_ORIGIN || "*";
 // kills the whole function and the caller gets a bare platform 502 instead
 // of our own JSON error response.
 const FUNCTION_BUDGET_MS = 22000; // total wall-clock budget for all attempts combined
-const TIMEOUT_MS         = 9000;  // per-attempt timeout (was 50000 — far too long)
+const TIMEOUT_MS         = 9000;  // normal sermon-generation attempt timeout
 const MAX_RETRIES        = 1;     // only retry once, and only on 5xx (see callProvider)
 const RETRY_DELAY_MS     = 1200;
+const TRANSLATION_TIMEOUT_MS = 16000;
+const TRANSLATION_FUNCTION_BUDGET_MS = 26000;
+const TRANSLATION_MAX_COMPLETION_TOKENS = 12000;
 
 // -----------------------------------------------------------
 //  GROQ FREE MODELS — confirmed working May 2026
 //  Ordered by quality for sermon writing
 // -----------------------------------------------------------
-const GROQ_MODELS = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+const GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 
 // -----------------------------------------------------------
 //  OPENROUTER FREE MODELS — fallback pool
@@ -162,7 +165,7 @@ function buildProviders(groqKey, openrouterKey, groqModels = GROQ_MODELS, openro
 //  sentence for these languages, so they're excluded here even
 //  though they're fine (and fast) for English sermon generation.
 // -----------------------------------------------------------
-const TRANSLATION_GROQ_MODELS = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"];
+const TRANSLATION_GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 
 const TRANSLATION_OPENROUTER_MODELS = ["openrouter/free"];
 
@@ -492,79 +495,89 @@ ${JSON.stringify(sermon)}`;
 // ============================================================
 //  API CALL WITH RETRY
 // ============================================================
-async function callProvider(provider, messages, attempt = 1, temperature = 0.8) {
-  const t0    = Date.now();
-  const ctrl  = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+async function callProvider(provider, messages, attempt = 1, temperature = 0.8, options = {}) {
+  const timeoutMs = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : TIMEOUT_MS;
+  const maxCompletionTokens = Number.isInteger(options.maxCompletionTokens) && options.maxCompletionTokens > 0
+    ? options.maxCompletionTokens
+    : 4000;
+  const maxRetries = Number.isInteger(options.maxRetries) && options.maxRetries >= 0
+    ? options.maxRetries
+    : MAX_RETRIES;
+  const t0 = Date.now();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 
   try {
     const headers = {
-      "Content-Type":  "application/json",
-      "Authorization": `Bearer ${provider.apiKey}`,
+      "Content-Type": "application/json",
+      "Authorization": \`Bearer \${provider.apiKey}\`,
     };
 
-    // OpenRouter needs extra tracking headers
     if (!provider.isGroq) {
       headers["HTTP-Referer"] = "https://the-pulpit.netlify.app";
-      headers["X-Title"]      = "The Pulpit - Sermon Helper AI";
+      headers["X-Title"] = "The Pulpit - Sermon Helper AI";
+    }
+
+    const requestBody = {
+      model: provider.model,
+      temperature,
+      messages,
+      ...(provider.isGroq
+        ? { max_completion_tokens: maxCompletionTokens }
+        : { max_tokens: maxCompletionTokens }),
+    };
+    if (provider.isGroq && options.reasoningEffort) {
+      requestBody.reasoning_effort = options.reasoningEffort;
     }
 
     const res = await fetch(provider.endpoint, {
-      method:  "POST",
-      signal:  ctrl.signal,
+      method: "POST",
+      signal: ctrl.signal,
       headers,
-      body: JSON.stringify({
-        model:       provider.model,
-        max_tokens:  4000,
-        temperature,
-        messages,
-        // No response_format — breaks many free models on both providers
-      }),
+      body: JSON.stringify(requestBody),
     });
 
     clearTimeout(timer);
 
-    // 429 = rate limited. Retrying the same model won't help within a few
-    // seconds, so fail fast and let the caller move to the next model.
     if (res.status === 429) {
-      const t = await res.text().catch(() => "");
-      throw new Error(`HTTP 429 (rate limited): ${t.slice(0, 150)}`);
+      const text = await res.text().catch(() => "");
+      throw new Error(\`HTTP 429 (rate limited): \${text.slice(0, 150)}\`);
     }
 
-    // Retry on server error only — transient, worth one quick retry.
     if (res.status >= 500 && res.status < 600) {
-      if (attempt <= MAX_RETRIES) {
+      if (attempt <= maxRetries) {
         log.warn("Retrying", { provider: provider.name, status: res.status, attempt });
-        await new Promise(r => setTimeout(r, RETRY_DELAY_MS * attempt));
-        return callProvider(provider, messages, attempt + 1, temperature);
+        await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS * attempt));
+        return callProvider(provider, messages, attempt + 1, temperature, options);
       }
-      const t = await res.text().catch(() => "");
-      throw new Error(`HTTP ${res.status} after ${MAX_RETRIES} retries: ${t.slice(0, 150)}`);
+      const text = await res.text().catch(() => "");
+      throw new Error(\`HTTP \${res.status} after \${maxRetries} retries: \${text.slice(0, 150)}\`);
     }
 
     if (!res.ok) {
-      const t = await res.text().catch(() => "Unknown error");
-      throw new Error(`HTTP ${res.status}: ${t.slice(0, 200)}`);
+      const text = await res.text().catch(() => "Unknown error");
+      throw new Error(\`HTTP \${res.status}: \${text.slice(0, 200)}\`);
     }
 
     const data = await res.json();
     log.info("Provider responded", {
       provider: provider.name,
-      ms:       Date.now() - t0,
+      ms: Date.now() - t0,
       attempt,
-      tokens:   data.usage?.total_tokens,
+      tokens: data.usage?.total_tokens,
+      completionTokens: data.usage?.completion_tokens,
     });
 
     const content = data?.choices?.[0]?.message?.content;
     if (!content) throw new Error("Empty content in API response");
     return content;
-
   } catch (err) {
     clearTimeout(timer);
     throw err;
   }
 }
-
 // ============================================================
 //  CORS + RESPONSE HELPERS
 // ============================================================
@@ -592,6 +605,7 @@ const respond = (status, body) => ({
 //  Azure call itself fails.
 // -----------------------------------------------------------
 const AZURE_TRANSLATOR_ENDPOINT = "https://api.cognitive.microsofttranslator.com";
+let azureTranslatorAuthRejected = false;
 
 // Walks the sermon object and collects every translatable string field
 // paired with a setter, so results can be written back onto a clone in
@@ -648,7 +662,7 @@ function collectTranslatableFields(sermon) {
 async function translateWithAzure(sermon, targetLangCode) {
   const key = process.env.AZURE_TRANSLATOR_KEY;
   const region = String(process.env.AZURE_TRANSLATOR_REGION || "").trim();
-  if (!key) return null;
+  if (!key || azureTranslatorAuthRejected) return null;
 
   const clone = JSON.parse(JSON.stringify(sermon));
   const items = collectTranslatableFields(clone);
@@ -671,7 +685,7 @@ async function translateWithAzure(sermon, targetLangCode) {
   for (let i = 0; i < items.length; i += BATCH_SIZE) {
     const batch = items.slice(i, i + BATCH_SIZE);
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const timer = setTimeout(() => ctrl.abort(), 5000);
     const url = `${AZURE_TRANSLATOR_ENDPOINT}/translate?api-version=3.0&from=en&to=${targetLangCode}`;
 
     let res;
@@ -688,6 +702,7 @@ async function translateWithAzure(sermon, targetLangCode) {
 
     if (!res.ok) {
       const t = await res.text().catch(() => "");
+      if (res.status === 401) azureTranslatorAuthRejected = true;
       throw new Error(`Azure Translator HTTP ${res.status}: ${t.slice(0, 200)}`);
     }
 
@@ -709,18 +724,20 @@ async function translateWithAzure(sermon, targetLangCode) {
 
 async function handleTranslate(body, groqKey, openrouterKey) {
   const targetLang = (body.targetLang || "").trim();
-  const sermon      = body.sermon;
+  const sermon = body.sermon;
 
   if (!LANGUAGE_LABELS[targetLang]) {
-    return respond(400, { error: `Unsupported or missing targetLang. Use one of: ${Object.keys(LANGUAGE_LABELS).join(", ")}` });
+    return respond(400, { error: \`Unsupported or missing targetLang. Use one of: \${Object.keys(LANGUAGE_LABELS).join(", ")}\` });
   }
-  if (!sermon || typeof sermon !== "object") {
+  if (!sermon || typeof sermon !== "object" || Array.isArray(sermon)) {
     return respond(400, { error: "A sermon object is required for translation." });
   }
 
-  // Preferred path: Azure AI Translator (real NMT, no hallucination
-  // risk). Falls through to the LLM-based translation below only if
-  // Azure isn't configured, or the call itself fails.
+  const deadline = Date.now() + TRANSLATION_FUNCTION_BUDGET_MS;
+
+  // Preferred path: Azure is fast when its credentials are valid. A rejected
+  // key is remembered for this warm function instance so it does not delay
+  // every later translation before the LLM fallback.
   try {
     const azureResult = await translateWithAzure(sermon, targetLang);
     if (azureResult) {
@@ -732,49 +749,76 @@ async function handleTranslate(body, groqKey, openrouterKey) {
     log.warn("Azure translation failed, falling back to LLM", { error: err.message });
   }
 
-  // Fallback: LLM-based translation. Only reached if AZURE_TRANSLATOR_KEY/
-  // AZURE_TRANSLATOR_REGION aren't set, or the Azure call above failed.
-  const providers = buildProviders(groqKey, openrouterKey, TRANSLATION_GROQ_MODELS, TRANSLATION_OPENROUTER_MODELS);
-  const messages   = buildTranslationMessages(sermon, LANGUAGE_LABELS[targetLang]);
-  let   lastError  = null;
-  const deadline   = Date.now() + FUNCTION_BUDGET_MS;
-  const perAttemptBuffer = TIMEOUT_MS + 500;
-  const TRANSLATION_TEMPERATURE = 0.2; // low — fidelity matters far more than creativity here
+  const providers = buildProviders(
+    groqKey,
+    openrouterKey,
+    TRANSLATION_GROQ_MODELS,
+    TRANSLATION_OPENROUTER_MODELS
+  );
+  const messages = buildTranslationMessages(sermon, LANGUAGE_LABELS[targetLang]);
+  let lastError = null;
+  const perAttemptBuffer = TRANSLATION_TIMEOUT_MS + 1000;
+  const translationOptions = {
+    timeoutMs: TRANSLATION_TIMEOUT_MS,
+    maxCompletionTokens: TRANSLATION_MAX_COMPLETION_TOKENS,
+    maxRetries: 0,
+    reasoningEffort: "low",
+  };
+  const translationTemperature = 0.2;
 
   for (const provider of providers) {
     if (Date.now() + perAttemptBuffer > deadline) {
-      log.warn("Stopping translation before budget exhausted", { provider: provider.name });
-      lastError = lastError || new Error("Time budget exhausted before all providers were tried");
+      log.warn("Stopping translation before Netlify's execution limit", {
+        provider: provider.name,
+        remainingMs: Math.max(0, deadline - Date.now()),
+      });
+      lastError = lastError || new Error("Not enough time remains for another complete translation attempt.");
       break;
     }
-    log.info("Trying provider (translation)", { provider: provider.name, targetLang });
+
+    log.info("Trying provider (translation)", {
+      provider: provider.name,
+      targetLang,
+      maxCompletionTokens: TRANSLATION_MAX_COMPLETION_TOKENS,
+    });
+
     try {
-      const raw    = await callProvider(provider, messages, 1, TRANSLATION_TEMPERATURE);
+      const raw = await callProvider(
+        provider,
+        messages,
+        1,
+        translationTemperature,
+        translationOptions
+      );
       const parsed = parseJSON(raw);
 
       if (!parsed || !validate(parsed)) {
-        log.warn("Translation failed validation", { provider: provider.name });
-        lastError = new Error(`Bad or incomplete translation from ${provider.name}`);
+        log.warn("Translation failed validation", {
+          provider: provider.name,
+          responseCharacters: raw.length,
+        });
+        lastError = new Error(\`Bad or incomplete translation from \${provider.name}\`);
         continue;
       }
 
       const enriched = await enrichVersesForLanguage(parsed, targetLang);
       log.info("Translation complete", { provider: provider.name, targetLang });
       return respond(200, { sermon: enriched, model: provider.name });
-
     } catch (err) {
-      log.error("Provider failed (translation)", { provider: provider.name, error: err.message });
+      log.error("Provider failed (translation)", {
+        provider: provider.name,
+        error: err.message,
+      });
       lastError = err;
     }
   }
 
-  log.error("All providers exhausted (translation)", { error: lastError?.message });
+  log.error("All translation providers exhausted", { error: lastError?.message });
   return respond(502, {
-    error:  "Translation is currently unavailable. Please try again in a moment.",
-    
+    error: "Translation is currently unavailable. Please try again in a moment.",
+    code: "translation_unavailable",
   });
 }
-
 // ============================================================
 //  MAIN HANDLER
 // ============================================================
