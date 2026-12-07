@@ -757,7 +757,7 @@ async function handleTranslate(body, groqKey, openrouterKey) {
   );
   const messages = buildTranslationMessages(sermon, LANGUAGE_LABELS[targetLang]);
   let lastError = null;
-  const perAttemptBuffer = TRANSLATION_TIMEOUT_MS + 1000;
+  const perAttemptBuffer = TRANSLATION_TIMEOUT_MS + 250;
   const translationOptions = {
     timeoutMs: TRANSLATION_TIMEOUT_MS,
     maxCompletionTokens: TRANSLATION_MAX_COMPLETION_TOKENS,
