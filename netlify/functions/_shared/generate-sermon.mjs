@@ -512,7 +512,7 @@ async function callProvider(provider, messages, attempt = 1, temperature = 0.8, 
   try {
     const headers = {
       "Content-Type": "application/json",
-      "Authorization": \`Bearer \${provider.apiKey}\`,
+      "Authorization": `Bearer ${provider.apiKey}`,
     };
 
     if (!provider.isGroq) {
@@ -543,7 +543,7 @@ async function callProvider(provider, messages, attempt = 1, temperature = 0.8, 
 
     if (res.status === 429) {
       const text = await res.text().catch(() => "");
-      throw new Error(\`HTTP 429 (rate limited): \${text.slice(0, 150)}\`);
+      throw new Error(`HTTP 429 (rate limited): ${text.slice(0, 150)}`);
     }
 
     if (res.status >= 500 && res.status < 600) {
@@ -553,12 +553,12 @@ async function callProvider(provider, messages, attempt = 1, temperature = 0.8, 
         return callProvider(provider, messages, attempt + 1, temperature, options);
       }
       const text = await res.text().catch(() => "");
-      throw new Error(\`HTTP \${res.status} after \${maxRetries} retries: \${text.slice(0, 150)}\`);
+      throw new Error(`HTTP ${res.status} after ${maxRetries} retries: ${text.slice(0, 150)}`);
     }
 
     if (!res.ok) {
       const text = await res.text().catch(() => "Unknown error");
-      throw new Error(\`HTTP \${res.status}: \${text.slice(0, 200)}\`);
+      throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`);
     }
 
     const data = await res.json();
@@ -727,7 +727,7 @@ async function handleTranslate(body, groqKey, openrouterKey) {
   const sermon = body.sermon;
 
   if (!LANGUAGE_LABELS[targetLang]) {
-    return respond(400, { error: \`Unsupported or missing targetLang. Use one of: \${Object.keys(LANGUAGE_LABELS).join(", ")}\` });
+    return respond(400, { error: `Unsupported or missing targetLang. Use one of: ${Object.keys(LANGUAGE_LABELS).join(", ")}` });
   }
   if (!sermon || typeof sermon !== "object" || Array.isArray(sermon)) {
     return respond(400, { error: "A sermon object is required for translation." });
@@ -797,7 +797,7 @@ async function handleTranslate(body, groqKey, openrouterKey) {
           provider: provider.name,
           responseCharacters: raw.length,
         });
-        lastError = new Error(\`Bad or incomplete translation from \${provider.name}\`);
+        lastError = new Error(`Bad or incomplete translation from ${provider.name}`);
         continue;
       }
 
