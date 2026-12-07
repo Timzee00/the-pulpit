@@ -1,1 +1,1 @@
-/* Legacy compatibility asset. Visitor challenges and browser fetch interception have been retired. */
+/* Legacy compatibility asset; request handling lives in the page and backend. */
