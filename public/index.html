@@ -65,7 +65,28 @@
     font-family: 'Lato', sans-serif; margin-left: 8px;
     display: none;
   }
-  .lang-translate-status.visible { display: inline; }
+  .lang-translate-status.visible {
+    display: block;
+    position: fixed;
+    top: 58px;
+    left: 12px;
+    right: 12px;
+    z-index: 205;
+    width: fit-content;
+    max-width: calc(100vw - 24px);
+    margin: 0 auto;
+    padding: 10px 14px;
+    color: #F0A0AF;
+    background: rgba(35, 12, 13, 0.97);
+    border: 1px solid rgba(212,128,143,0.45);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    white-space: normal;
+    line-height: 1.45;
+  }
+  @media (max-width: 650px) {
+    .lang-translate-status.visible { top: 108px; }
+  }
 
   /* === SIDEBAR === */
   .sidebar-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); backdrop-filter: blur(2px); z-index: 99; opacity: 0; pointer-events: none; transition: opacity 0.3s; }
@@ -638,7 +659,7 @@
 // ============================================================
 
 const API_ENDPOINT    = '/api/generate-sermon';
-const CACHE_KEY_BASE  = 'pulpit_translation_v2_';   // + sermonId + langCode
+const CACHE_KEY_BASE  = 'pulpit_translation_v3_';   // + sermonId + langCode; invalidate old possibly incomplete translations
 const STORAGE_KEY     = 'pulpit_sermon_history';
 const LANG_PREF_KEY   = 'pulpit_lang_pref';
 const CLIENT_TIMEOUT  = 50000;
@@ -739,6 +760,10 @@ let activeHistoryId  = null;
 let currentSermon    = null;  // raw English sermon data
 let currentTimeMins  = null;
 let currentLang = 'en';
+let renderedLang = 'en'; // language of the sermon currently visible, not merely the selected language
+let activeTranslationRequestId = 0;
+let translationRequestsInFlight = 0;
+let translateStatusTimer = null;
 try { const stored = localStorage.getItem(LANG_PREF_KEY); if (['en','yo','ha','ig'].includes(stored)) currentLang = stored; } catch {}
 let activeSermonId   = null;  // for cache keying
 
@@ -1457,7 +1482,7 @@ function updateReadAloudButton() {
   const btn = document.getElementById('readAloudBtn');
   const stopBtn = document.getElementById('stopReadingBtn');
   if (!btn) return;
-  const ui = UI_STRINGS[currentLang] || UI_STRINGS.en;
+  const ui = UI_STRINGS[renderedLang] || UI_STRINGS.en;
   if (speechState === 'loading') btn.innerHTML = `⏳ ${ui.generatingAudio || 'Generating…'}`;
   else if (speechState === 'speaking') btn.innerHTML = `⏸ ${ui.pause}`;
   else if (speechState === 'paused') btn.innerHTML = `▶ ${ui.resume}`;
@@ -1486,23 +1511,47 @@ async function setLanguage(lang) {
 }
 
 // Get translation from cache or call API
+function isCompleteTranslatedSermon(value) {
+  return Boolean(
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    typeof value.title === 'string' &&
+    value.theme_verse &&
+    value.introduction &&
+    value.background_context &&
+    Array.isArray(value.main_points) &&
+    value.main_points.length > 0 &&
+    Array.isArray(value.supporting_verses) &&
+    value.conclusion &&
+    typeof value.altar_call === 'string' &&
+    typeof value.closing_prayer === 'string' &&
+    Array.isArray(value.preacher_notes)
+  );
+}
+
+// Get translation from cache or call API.
 async function getTranslation(sermonId, lang, sermon) {
-  if (lang === 'en') return sermon; // English = original, no translation needed
+  if (lang === 'en') return sermon;
 
-  const cacheKey = `${CACHE_KEY_BASE}${sermonId}_${lang}`;
+  const cacheKey = \`\${CACHE_KEY_BASE}\${sermonId}_\${lang}\`;
 
-  // Check localStorage cache first
   try {
     const cached = localStorage.getItem(cacheKey);
     if (cached) {
       const parsed = JSON.parse(cached);
-      log('Cache hit', { lang, sermonId });
-      return parsed;
+      if (isCompleteTranslatedSermon(parsed)) {
+        log('Cache hit', { lang, sermonId });
+        return parsed;
+      }
+      localStorage.removeItem(cacheKey);
     }
-  } catch { /* cache miss */ }
+  } catch {
+    // Invalid or inaccessible cache entries are treated as misses.
+  }
 
-  // Not cached — call translation API
   log('Translating', { lang, sermonId });
+  translationRequestsInFlight++;
   showTranslatingOverlay(lang);
 
   try {
@@ -1510,36 +1559,60 @@ async function getTranslation(sermonId, lang, sermon) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        tone:       'translation',
+        tone: 'translation',
         targetLang: lang,
-        sermon:     sermon,
+        sermon,
       }),
     });
 
-    if (!response.ok) throw new Error('Translation request failed');
-    const data = await response.json();
-
-    if (data.sermon) {
-      // Cache the translation per device
-      try {
-        localStorage.setItem(cacheKey, JSON.stringify(data.sermon));
-      } catch { /* storage full, skip cache */ }
-      return data.sermon;
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new Error(data?.error || \`Translation service returned HTTP \${response.status}.\`);
     }
-    throw new Error('No sermon in translation response');
+    if (!isCompleteTranslatedSermon(data?.sermon)) {
+      throw new Error('The translation service returned an incomplete sermon.');
+    }
 
+    try {
+      localStorage.setItem(cacheKey, JSON.stringify(data.sermon));
+    } catch {
+      // Storage is optional; the live translation can still be rendered.
+    }
+    return data.sermon;
   } catch (err) {
-    log('Translation failed; keeping the original English sermon visible', { error: err.message });
-    showTranslateStatus('Translation could not be completed. The original English sermon is still shown; please retry.');
+    const label = LANG_CONFIG[lang]?.label || lang;
+    log('Translation failed; keeping the original English sermon visible', {
+      lang,
+      error: err.message,
+    });
+    showTranslateStatus(\`\${label} translation failed: \${err.message} The original English sermon is still shown.\`);
     return null;
   } finally {
-    hideTranslatingOverlay();
+    translationRequestsInFlight = Math.max(0, translationRequestsInFlight - 1);
+    if (translationRequestsInFlight === 0) hideTranslatingOverlay();
   }
 }
-
 async function translateAndRender() {
-  const translated = await getTranslation(activeSermonId, currentLang, currentSermon);
-  renderSermon(translated || currentSermon, currentTimeMins, null, translated ? currentLang : 'en');
+  const requestId = ++activeTranslationRequestId;
+  const lang = currentLang;
+  const sermonId = activeSermonId;
+  const sourceSermon = currentSermon;
+  const translated = await getTranslation(sermonId, lang, sourceSermon);
+
+  // Ignore an older response if the user changed language or sermon while it was translating.
+  if (
+    requestId !== activeTranslationRequestId ||
+    currentLang !== lang ||
+    activeSermonId !== sermonId ||
+    currentSermon !== sourceSermon
+  ) return;
+
+  renderSermon(
+    translated || sourceSermon,
+    currentTimeMins,
+    null,
+    translated ? lang : 'en'
+  );
 }
 
 function showTranslatingOverlay(lang) {
@@ -1554,9 +1627,14 @@ function hideTranslatingOverlay() {
 
 function showTranslateStatus(msg) {
   const el = document.getElementById('translateStatus');
+  if (!el) return;
+  clearTimeout(translateStatusTimer);
   el.textContent = msg;
   el.classList.add('visible');
-  setTimeout(() => el.classList.remove('visible'), 3000);
+  translateStatusTimer = setTimeout(() => {
+    el.classList.remove('visible');
+    translateStatusTimer = null;
+  }, 8000);
 }
 
 // ============================================================
@@ -1690,9 +1768,12 @@ async function loadSermonFromHistory(id) {
   renderHistoryList();
   closeSidebar();
   setLoading(false);
-  if (currentLang !== 'en') {
-    const translated = await getTranslation(activeSermonId, currentLang, currentSermon);
-    renderSermon(translated, currentTimeMins, entry.model, currentLang);
+  const requestId = ++activeTranslationRequestId;
+  const lang = currentLang;
+  if (lang !== 'en') {
+    const translated = await getTranslation(activeSermonId, lang, currentSermon);
+    if (requestId !== activeTranslationRequestId || activeHistoryId !== id || currentLang !== lang) return;
+    renderSermon(translated || currentSermon, currentTimeMins, entry.model, translated ? lang : 'en');
   } else {
     renderSermon(currentSermon, currentTimeMins, entry.model, 'en');
   }
@@ -1785,6 +1866,7 @@ function pickSuggestion(el) {
 //  RENDER — language-aware
 // ============================================================
 function renderSermon(s, timeMins, model, lang) {
+  renderedLang = lang || 'en';
   setLoading(false);
   const out      = document.getElementById('sermonOutput');
   const ui       = UI_STRINGS[lang] || UI_STRINGS.en;
