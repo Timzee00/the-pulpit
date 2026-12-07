@@ -60,6 +60,44 @@ function translationRequest() {
   };
 }
 
+function translatedSermon(title = "Ore-ofe") {
+  return {
+    title,
+    theme_verse: { reference: "John 3:16", text: "Ọlọrun fẹ́ ayé..." },
+    introduction: {
+      hook: "Ẹ̀yin ará, ẹ gbọ́ ọ̀rọ̀ yìí.",
+      problem_statement: "Ọ̀pọ̀ ènìyàn ń dojú kọ ìbànújẹ.",
+      thesis: "Ọlọrun kì í kọ ẹni tí ó wá sí ọ̀dọ̀ Rẹ̀.",
+      estimated_minutes: 5,
+    },
+    background_context: {
+      historical: "Àyíká ìtàn Bíbélì.",
+      why_it_matters_today: "Ọ̀rọ̀ yìí ṣì ṣe pàtàkì lónìí.",
+      estimated_minutes: 4,
+    },
+    main_points: [{
+      number: 1,
+      title: "Ìfẹ́ Ọlọrun",
+      scripture: { reference: "John 3:16", text: "Ọlọrun fẹ́ ayé." },
+      exposition: "Ọlọrun fi ìfẹ́ Rẹ̀ hàn.",
+      illustration: "Àpẹẹrẹ ìfẹ́.",
+      application: "Fi ìfẹ́ hàn sí ẹlòmíràn.",
+      estimated_minutes: 7,
+    }],
+    supporting_verses: [],
+    conclusion: {
+      summary: "Ọlọrun fẹ́ wa.",
+      call_to_action: "Gbé ìgbésẹ̀ ìgbàgbọ́.",
+      closing_illustration: "Àpẹẹrẹ ìparí.",
+      estimated_minutes: 3,
+    },
+    altar_call: "Ẹ wá sí ọ̀dọ̀ Ọlọrun.",
+    closing_prayer: "Olúwa, ràn wá lọ́wọ́.",
+    preacher_notes: ["Sọ̀rọ̀ pẹ̀lú ìfẹ́."],
+    total_estimated_minutes: 20,
+  };
+}
+
 test("global Azure Translator resource omits the regional auth header", async () => {
   let azureHeaders;
   let azureUrl;
@@ -100,10 +138,85 @@ test("regional Azure Translator resource keeps its region auth header", async ()
   assert.equal(azureHeaders["Ocp-Apim-Subscription-Region"], "eastus");
 });
 
-test("translation page reports failure instead of claiming the English original was translated", () => {
+test("translation UI reports failures and keeps controls aligned with the language actually rendered", () => {
   const fs = require("node:fs");
   const html = fs.readFileSync("public/index.html", "utf8");
-  assert.match(html, /Translation could not be completed/);
-  assert.match(html, /renderSermon\(translated \|\| currentSermon, currentTimeMins, null, translated \? currentLang : 'en'\)/);
-  assert.match(html, /renderSermon\(translated \|\| currentSermon, currentTimeMins, data\.model, translated \? currentLang : 'en'\)/);
+  assert.match(html, /Translation service returned HTTP/);
+  assert.match(html, /pulpit_translation_v3_/);
+  assert.match(html, /renderSermon\(translated \|\| sourceSermon, currentTimeMins, null, translated \? lang : 'en'\)/);
+  assert.match(html, /renderSermon\(translated \|\| currentSermon, currentTimeMins, entry\.model, translated \? lang : 'en'\)/);
+  assert.match(html, /const ui = UI_STRINGS\[renderedLang\] \|\| UI_STRINGS\.en/);
+  assert.match(html, /renderedLang = lang \|\| 'en'/);
+  assert.match(html, /isCompleteTranslatedSermon/);
+});
+test("Azure credential rejection falls back to Groq with a complete translation budget", async () => {
+  let azureCalls = 0;
+  let groqBody;
+  global.fetch = async (url, options = {}) => {
+    const address = String(url);
+    if (address === "https://redis.test/") return redisMock()(address, options);
+    if (address.startsWith("https://api.cognitive.microsofttranslator.com/")) {
+      azureCalls++;
+      return new Response(JSON.stringify({
+        error: { code: 401001, message: "Credentials are missing or invalid." }
+      }), { status: 401 });
+    }
+    assert.equal(address, "https://api.groq.com/openai/v1/chat/completions");
+    groqBody = JSON.parse(options.body);
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(translatedSermon()) } }],
+      usage: { total_tokens: 3200, completion_tokens: 1800 }
+    }));
+  };
+
+  const source = translatedSermon("Grace");
+  source.theme_verse.text = "God so loved the world.";
+  const response = await handler(event({
+    ...translationRequest(),
+    sermon: source
+  }));
+
+  assert.equal(response.statusCode, 200);
+  const result = JSON.parse(response.body);
+  assert.equal(result.model, "groq/openai/gpt-oss-120b");
+  assert.equal(result.sermon.title, "Ore-ofe");
+  assert.equal(azureCalls, 1);
+  assert.equal(groqBody.model, "openai/gpt-oss-120b");
+  assert.equal(groqBody.max_completion_tokens, 12000);
+  assert.equal(groqBody.reasoning_effort, "low");
+});
+
+test("retired Groq fallback is replaced by GPT-OSS 20B when the primary model returns 404", async () => {
+  process.env.AZURE_TRANSLATOR_KEY = "";
+  const attemptedModels = [];
+  global.fetch = async (url, options = {}) => {
+    const address = String(url);
+    if (address === "https://redis.test/") return redisMock()(address, options);
+    assert.equal(address, "https://api.groq.com/openai/v1/chat/completions");
+    const request = JSON.parse(options.body);
+    attemptedModels.push(request.model);
+    if (request.model === "openai/gpt-oss-120b") {
+      return new Response(JSON.stringify({
+        error: { message: "Model not found.", code: "model_not_found" }
+      }), { status: 404 });
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(translatedSermon("Amin")) } }],
+      usage: { total_tokens: 2500, completion_tokens: 1200 }
+    }));
+  };
+
+  const source = translatedSermon("Grace");
+  source.theme_verse.text = "God so loved the world.";
+  const response = await handler(event({
+    ...translationRequest(),
+    sermon: source
+  }));
+
+  assert.equal(response.statusCode, 200);
+  const result = JSON.parse(response.body);
+  assert.equal(result.model, "groq/openai/gpt-oss-20b");
+  assert.equal(result.sermon.title, "Amin");
+  assert.deepEqual(attemptedModels, ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
+  assert.ok(!attemptedModels.includes("llama-3.3-70b-versatile"));
 });
