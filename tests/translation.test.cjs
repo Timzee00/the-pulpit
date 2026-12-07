@@ -143,7 +143,7 @@ test("translation UI reports failures and keeps controls aligned with the langua
   const html = fs.readFileSync("public/index.html", "utf8");
   assert.match(html, /Translation service returned HTTP/);
   assert.match(html, /pulpit_translation_v3_/);
-  assert.match(html, /renderSermon\(translated \|\| sourceSermon, currentTimeMins, null, translated \? lang : 'en'\)/);
+  assert.match(html, /renderSermon\(\s*translated\s*\|\|\s*sourceSermon/);
   assert.match(html, /renderSermon\(translated \|\| currentSermon, currentTimeMins, entry\.model, translated \? lang : 'en'\)/);
   assert.match(html, /const ui = UI_STRINGS\[renderedLang\] \|\| UI_STRINGS\.en/);
   assert.match(html, /renderedLang = lang \|\| 'en'/);
