@@ -1,17 +1,14 @@
 const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
-const access = require("../netlify/functions/_shared/access.mjs");
 const { run: handler } = require("../netlify/functions/_shared/generate-sermon.mjs");
 
 const originalFetch = global.fetch;
 const originalEnv = { ...process.env };
 const config = {
   PUBLIC_SITE_URL: "https://pulpit.test",
-  TURNSTILE_SITE_KEY: "test-site",
-  TURNSTILE_SECRET_KEY: "test-secret",
   UPSTASH_REDIS_REST_URL: "https://redis.test",
   UPSTASH_REDIS_REST_TOKEN: "test-token",
-  SESSION_SIGNING_SECRET: "a".repeat(64),
+  PULPIT_RATE_LIMIT_SECRET: "a".repeat(64),
   GROQ_API_KEY: "test-key",
   AZURE_TRANSLATOR_KEY: "test-azure-key",
   AZURE_TRANSLATOR_REGION: "global",
@@ -19,6 +16,9 @@ const config = {
 };
 
 beforeEach(() => {
+  delete process.env.TURNSTILE_SITE_KEY;
+  delete process.env.TURNSTILE_SECRET_KEY;
+  delete process.env.SESSION_SIGNING_SECRET;
   Object.assign(process.env, config);
 });
 
@@ -40,7 +40,6 @@ function event(body) {
       origin: "https://pulpit.test",
     },
   };
-  request.headers.cookie = access.issueSession(request).split(";")[0];
   return request;
 }
 
