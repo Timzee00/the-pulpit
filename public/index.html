@@ -139,8 +139,39 @@
   .form-group { display: flex; flex-direction: column; gap: 8px; }
 
   /* === MODE TABS === */
-  .mode-tabs { display: flex; justify-content: center; gap: 4px; margin-top: 20px; }
-  .mode-tab { background: transparent; border: 1px solid rgba(201,168,76,0.25); color: var(--muted); font-family: 'Cinzel', serif; font-size: 11px; letter-spacing: 0.15em; text-transform: uppercase; padding: 10px 20px; border-radius: var(--radius); cursor: pointer; transition: all 0.2s; }
+  .mode-tabs {
+    display: flex;
+    justify-content: flex-start;
+    gap: 4px;
+    margin: 20px auto 0;
+    width: fit-content;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    flex-wrap: nowrap;
+    padding: 0 2px 8px;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(201,168,76,0.28) transparent;
+    scroll-snap-type: x proximity;
+  }
+  .mode-tab {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    background: transparent;
+    border: 1px solid rgba(201,168,76,0.25);
+    color: var(--muted);
+    font-family: 'Cinzel', serif;
+    font-size: 11px;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    padding: 10px 20px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    transition: all 0.2s;
+    scroll-snap-align: start;
+  }
   .mode-tab:hover { color: var(--gold-light); border-color: rgba(201,168,76,0.5); }
   .mode-tab.active { background: rgba(201,168,76,0.12); color: var(--gold); border-color: var(--gold); }
 
@@ -281,6 +312,7 @@
     .section-header { padding: 14px 16px; }
     .section-body.open { padding: 4px 16px 20px; }
     .sermon-header-card { padding: 24px 16px; }
+    .mode-tabs { width: 100%; margin-left: 0; margin-right: 0; }
     .lang-bar {
       position: fixed;
       top: 0;
@@ -294,6 +326,9 @@
       flex-wrap: nowrap;
       white-space: nowrap;
       -webkit-overflow-scrolling: touch;
+      overscroll-behavior-x: contain;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(201,168,76,0.28) transparent;
     }
     .lang-bar-label { flex: 0 0 auto; }
     .lang-btn { flex: 0 0 auto; }
@@ -361,7 +396,6 @@
     * { animation: none !important; }
   }
 </style>
-<script src="/access.js" defer></script>
 </head>
 <body>
 
