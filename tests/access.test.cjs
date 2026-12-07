@@ -1,31 +1,32 @@
-const {test}=require('node:test');
-const assert=require('node:assert/strict');
-const fs=require('node:fs');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
 
-test('browser reuses the server session before invoking Turnstile',()=>{
-  const code=fs.readFileSync('public/access.js','utf8');
-  const reuse=code.indexOf('const current=await existingSession()');
-  const challenge=code.indexOf('await runTurnstile(cfg)');
-  assert.ok(reuse>=0);
-  assert.ok(challenge>reuse);
+test('visitor verification and browser fetch interception are retired', () => {
+  const access = fs.readFileSync('public/access.js', 'utf8');
+  const pages = [
+    fs.readFileSync('public/index.html', 'utf8'),
+    fs.readFileSync('public/versiah.html', 'utf8'),
+    fs.readFileSync('public/setup.html', 'utf8'),
+  ].join('\n');
+
+  assert.doesNotMatch(access, /turnstile|challenge|verification/i);
+  assert.doesNotMatch(access, /window\.fetch\s*=/);
+  assert.doesNotMatch(pages, /<script[^>]+src=["']\/access\.js["']/i);
 });
 
-test('managed Turnstile appears only when Cloudflare requires visitor interaction',()=>{
-  const code=fs.readFileSync('public/access.js','utf8');
-  assert.match(code,/appearance:'interaction-only'/);
-  assert.doesNotMatch(code,/<dialog|showModal\(/);
+test('mode navigation remains horizontally scrollable when tabs exceed the viewport', () => {
+  const html = fs.readFileSync('public/index.html', 'utf8');
+  assert.match(html, /\.mode-tabs\s*\{[^}]*overflow-x:\s*auto/s);
+  assert.match(html, /\.mode-tabs\s*\{[^}]*flex-wrap:\s*nowrap/s);
+  assert.match(html, /\.mode-tab\s*\{[^}]*flex:\s*0 0 auto/s);
+  assert.match(html, /\.mode-tab\s*\{[^}]*white-space:\s*nowrap/s);
+  assert.match(html, /overscroll-behavior-x:\s*contain/);
 });
 
-test('verification panel stays within the visible bottom area and adapts for phones',()=>{
-  const code=fs.readFileSync('public/access.js','utf8');
-  assert.match(code,/bottom:calc\(16px \+ env\(safe-area-inset-bottom\)\)/);
-  assert.match(code,/size:window\.matchMedia\('\(max-width: 420px\)'\)\.matches\?'compact':'normal'/);
-  assert.match(code,/heading\.textContent='Security check'/);
-  assert.doesNotMatch(code,/position:fixed;top:16px/);
-});
-
-test('verification session is refreshed by the server status endpoint, not a page-local timer',()=>{
-  const code=fs.readFileSync('public/access.js','utf8');
-  assert.match(code,/originalFetch\('\/api\/session',\s*\{\s*method:'GET'/);
-  assert.match(code,/verifiedUntil=Math\.max\(Date\.now\(\),current\.expiresAt-60000\)/);
+test('mobile language controls retain touch scrolling and a visible scrollbar', () => {
+  const html = fs.readFileSync('public/index.html', 'utf8');
+  assert.match(html, /\.lang-bar\s*\{[^}]*overflow-x:\s*auto/s);
+  assert.match(html, /scrollbar-width:\s*thin/);
+  assert.match(html, /-webkit-overflow-scrolling:\s*touch/);
 });
