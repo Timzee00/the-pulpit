@@ -1534,7 +1534,7 @@ function isCompleteTranslatedSermon(value) {
 async function getTranslation(sermonId, lang, sermon) {
   if (lang === 'en') return sermon;
 
-  const cacheKey = \`\${CACHE_KEY_BASE}\${sermonId}_\${lang}\`;
+  const cacheKey = `${CACHE_KEY_BASE}${sermonId}_${lang}`;
 
   try {
     const cached = localStorage.getItem(cacheKey);
@@ -1567,7 +1567,7 @@ async function getTranslation(sermonId, lang, sermon) {
 
     const data = await response.json().catch(() => null);
     if (!response.ok) {
-      throw new Error(data?.error || \`Translation service returned HTTP \${response.status}.\`);
+      throw new Error(data?.error || `Translation service returned HTTP ${response.status}.`);
     }
     if (!isCompleteTranslatedSermon(data?.sermon)) {
       throw new Error('The translation service returned an incomplete sermon.');
@@ -1585,7 +1585,7 @@ async function getTranslation(sermonId, lang, sermon) {
       lang,
       error: err.message,
     });
-    showTranslateStatus(\`\${label} translation failed: \${err.message} The original English sermon is still shown.\`);
+    showTranslateStatus(`${label} translation failed: ${err.message} The original English sermon is still shown.`);
     return null;
   } finally {
     translationRequestsInFlight = Math.max(0, translationRequestsInFlight - 1);
