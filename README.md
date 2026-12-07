@@ -25,7 +25,7 @@ Direct function URLs receive the same application checks. An Origin allowlist is
 
 Versiah selects at most three focused references, retrieves WEB passages, and caches them in Redis for seven days. Upstream misses share a rolling allowance of 12 calls per 30 seconds. Throttled/unavailable retrieval fails clearly. An empty reference selection does not replace the topic with unrelated verses. AI responses must cite evidence IDs; unknown IDs, direct quotations and explicit reference strings outside retrieved evidence are rejected. Study plans can use up to seven days and only retrieved passages.
 
-Passage retrieval and citation validation do not establish the correctness of every explanation, interpretation, translation or emotional response. Read the original text in context. OpenRouter's free router can change the selected model; verify its outputs at deployment. Provider calls and verification have bounded timeouts. Unsupported `timeout=26` entries were removed: current Netlify synchronous functions have a documented 60-second platform limit, separate from application budgets.
+Passage retrieval and citation validation do not establish the correctness of every explanation, interpretation, translation or emotional response. Read the original text in context. OpenRouter's free router can change the selected model; verify its outputs at deployment. Provider calls and upstream requests have bounded timeouts. Unsupported `timeout=26` entries were removed: current Netlify synchronous functions have a documented 60-second platform limit, separate from application budgets.
 
 ## Optional features and licensing
 
@@ -39,7 +39,7 @@ Azure translation uses `AZURE_TRANSLATOR_KEY` and `AZURE_TRANSLATOR_REGION`; oth
 
 - `npm test`: all function/frontend scripts plus backend regression tests, security negative cases, configuration readiness and widget behavior. These tests use mocks; they do not contact paid providers.
 - `npm run verify:deploy -- https://YOUR-SITE.netlify.app`: verifies public pages/assets, health and unauthenticated endpoint protection without AI spend.
-- `/setup.html` live check: verifies a real AI+Scripture round trip after human verification. Test with primary only and fallback only in separate preview contexts to establish each configured provider works.
+- `/setup.html` live check: verifies a real AI+Scripture round trip without a visitor challenge. Test with primary only and fallback only in separate preview contexts to establish each configured provider works.
 - Test desktop and phone at 375px; refresh, language/mode changes, Enter/Shift+Enter, IME typing, failure/retry, optional history persistence, disabled storage, clear and export. Check developer console and actual CSP.
 - Verify sermon generation, translation, Bible reading/notes, Pulpitpedia and enabled audio. Exercise provider outage, exhausted quota, Redis failure, request-rate limits, exhausted quotas and Redis failures.
 - Review example answers and each advertised language with competent readers. No automated suite can certify theological or clinical safety.
